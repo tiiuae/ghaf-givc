@@ -244,7 +244,7 @@ in
         };
       };
 
-      update.enable = mkEnableOption ''
+      enable = mkEnableOption ''
         update API
       '';
       update.localRole = mkOption {
@@ -254,6 +254,36 @@ in
         ];
         default = "disabled";
         description = "Local image update role. Enables staging recovery before the agent starts; host trust anchors must be configured separately.";
+      };
+      update = {
+        enable = mkEnableOption ''
+          update API
+        '';
+        signaturePath = mkOption {
+          type = types.str;
+          default = "";
+          description = "Optional detached manifest signature path for image updates.";
+        };
+        trustedKey = mkOption {
+          type = types.str;
+          default = "";
+          description = "Trusted Ed25519 update key path.";
+        };
+        ukiTrustedCert = mkOption {
+          type = types.str;
+          default = "";
+          description = "Trusted UKI Authenticode certificate path.";
+        };
+        target = mkOption {
+          type = types.str;
+          default = "";
+          description = "Trusted update target identifier.";
+        };
+        acceptedGenerationFile = mkOption {
+          type = types.str;
+          default = "/persist/common/ota/accepted-generation";
+          description = "Trusted rollback state file.";
+        };
       };
 
       ctap.enable = mkEnableOption ''
