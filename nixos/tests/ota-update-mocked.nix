@@ -193,6 +193,9 @@ let
           {"event":"manifest_written","path":"/tmp/mock-destination/manifest.json"}
           {"output_dir":"/tmp/mock-destination","manifest_path":"/tmp/mock-destination/manifest.json"}
           {"event":"done"}
+          pulled to: /tmp/mock-destination
+          manifest: /tmp/mock-destination/manifest.json
+          {"outputDir":"/tmp/mock-destination","manifestPath":"/tmp/mock-destination/manifest.json"}
           EOF
                   ;;
                 *)
