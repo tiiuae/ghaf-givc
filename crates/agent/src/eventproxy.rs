@@ -111,6 +111,40 @@ fn split_event_frames(events: &[InputEvent]) -> Vec<Vec<InputEvent>> {
     }
     frames
 }
+
+fn parse_udev_device_type(data: &str) -> Option<&'static str> {
+    let (mut mouse, mut joystick, mut keyboard) = (false, false, false);
+    for line in data.lines() {
+        match line {
+            line if line.starts_with("E:ID_INPUT_MOUSE=1") => mouse = true,
+            line if line.starts_with("E:ID_INPUT_JOYSTICK=1") => joystick = true,
+            line if line.starts_with("E:ID_INPUT_KEYBOARD=1") => keyboard = true,
+            _ => {}
+        }
+    }
+    if mouse {
+        Some("mouse")
+    } else if joystick {
+        Some("joystick")
+    } else if keyboard {
+        Some("keyboard")
+    } else {
+        None
+    }
+}
+
+fn udev_device_type(path: &Path) -> Option<&'static str> {
+    use std::os::unix::fs::MetadataExt;
+
+    let device_number = fs::metadata(path).ok()?.rdev();
+    let udev_path = format!(
+        "/run/udev/data/c{}:{}",
+        libc::major(device_number),
+        libc::minor(device_number)
+    );
+    parse_udev_device_type(&fs::read_to_string(udev_path).ok()?)
+}
+
 #[derive(Debug)]
 pub struct EventProxyController {
     transport_config: crate::config::TransportConfig,
@@ -183,7 +217,7 @@ impl EventProxyController {
         let device = Device::open(handler)
             .with_context(|| format!("event: failed to open input device {}", handler.display()))?;
 
-        let device_info = extract_device_info(&device).with_context(|| {
+        let device_info = extract_device_info(&device, handler).with_context(|| {
             format!(
                 "event: failed to extract device info from {}",
                 handler.display()
@@ -210,10 +244,16 @@ impl EventProxyController {
                     Err(_) => continue,
                 };
                 let path = entry.path();
-                let base = match path.file_name().and_then(|s| s.to_str()) {
-                    Some(base) if base.starts_with("event") => base,
+                match path.file_name().and_then(|s| s.to_str()) {
+                    Some(base) if base.starts_with("event") => {}
                     _ => continue,
+                }
+                let Some(device_type) = udev_device_type(&path) else {
+                    continue;
                 };
+                if !device_type.eq_ignore_ascii_case(target_device) {
+                    continue;
+                }
                 let name = match Device::open(&path)
                     .ok()
                     .and_then(|device| device.name().map(str::to_owned))
@@ -225,11 +265,8 @@ impl EventProxyController {
                 if lower.contains("vmmouse") {
                     continue;
                 }
-                if lower.contains(&target_device.to_lowercase()) {
-                    info!(device = %name, path = %path.display(), "event: device attached");
-                    return Ok(path);
-                }
-                let _ = base;
+                info!(device_type, device = %name, path = %path.display(), "event: device attached");
+                return Ok(path);
             }
 
             thread::sleep(Duration::from_secs(1));
@@ -252,15 +289,13 @@ impl EventProxyController {
             .lock()
             .expect("event proxy mutex poisoned");
 
-        let device = if name.contains("wireless controller") {
-            UInputDevice::new_gamepad(UINPUT_NAME_GAMEPAD)?
-        } else if name.contains("mouse") {
-            UInputDevice::new_mouse(UINPUT_NAME_MOUSE)?
-        } else {
-            bail!("unsupported device");
+        let (device, is_mouse) = match info.device_type.as_str() {
+            "joystick" => (UInputDevice::new_gamepad(UINPUT_NAME_GAMEPAD)?, false),
+            "mouse" => (UInputDevice::new_mouse(UINPUT_NAME_MOUSE)?, true),
+            _ => bail!("unsupported device type {}", info.device_type),
         };
 
-        *guard = Some(if name.contains("mouse") {
+        *guard = Some(if is_mouse {
             VirtualInput::Mouse(device)
         } else {
             VirtualInput::Gamepad(device)
@@ -268,6 +303,7 @@ impl EventProxyController {
 
         info!(
             device = %name,
+            device_type = %info.device_type,
             vendor = info.vendor_id,
             product = info.device_id,
             "event: registered virtual device"
@@ -653,14 +689,17 @@ fn endpoint_from_transport(
     })
 }
 
-fn extract_device_info(device: &Device) -> Result<pb::eventproxy::DeviceInfo> {
+fn extract_device_info(device: &Device, path: &Path) -> Result<pb::eventproxy::DeviceInfo> {
     let id = device.input_id();
     let name = device.name().unwrap_or_default().to_owned();
+    let device_type = udev_device_type(path)
+        .ok_or_else(|| anyhow::anyhow!("event: unsupported device type for {name}"))?;
 
     Ok(pb::eventproxy::DeviceInfo {
         device_id: u32::from(id.product()),
         vendor_id: u32::from(id.vendor()),
         name,
+        device_type: device_type.to_owned(),
     })
 }
 
@@ -777,6 +816,31 @@ mod tests {
 
     fn event(event_type: u16, code: u16, value: i32) -> InputEvent {
         InputEvent::new(event_type, code, value)
+    }
+
+    #[test]
+    fn parses_udev_device_type_with_mouse_precedence() {
+        let data = "E:ID_INPUT_KEYBOARD=1\nE:ID_INPUT_JOYSTICK=1\nE:ID_INPUT_MOUSE=1\n";
+
+        assert_eq!(parse_udev_device_type(data), Some("mouse"));
+    }
+
+    #[test]
+    fn parses_udev_joystick_and_keyboard_types() {
+        assert_eq!(
+            parse_udev_device_type("E:ID_INPUT_JOYSTICK=1\n"),
+            Some("joystick")
+        );
+        assert_eq!(
+            parse_udev_device_type("E:ID_INPUT_KEYBOARD=1\n"),
+            Some("keyboard")
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_udev_device_types() {
+        assert_eq!(parse_udev_device_type("E:ID_INPUT_GAMEPAD=1\n"), None);
+        assert_eq!(parse_udev_device_type(""), None);
     }
 
     #[tokio::test]
