@@ -429,10 +429,6 @@ in
       environment = lib.optionalAttrs (cfg.capabilities.update.localRole != "disabled") {
         GHAF_LOCAL_UPDATE_ROLE = cfg.capabilities.update.localRole;
       };
-      serviceConfig.ExecStartPre = lib.optional (
-        cfg.capabilities.update.localRole != "disabled"
-      ) "${ota-update}/bin/ota-update image local recover-received";
-
       description = "GIVC remote service manager for system VMs";
       enable = true;
       after = [ "givc-setup.target" ];
@@ -440,7 +436,11 @@ in
       wantedBy = [ "givc-setup.target" ];
       serviceConfig = {
         Type = "exec";
-        ExecStartPre = "${pkgs.coreutils}/bin/cat /etc/givc-agent/config.json";
+        ExecStartPre =
+          lib.optional (
+            cfg.capabilities.update.localRole != "disabled"
+          ) "${ota-update}/bin/ota-update image local recover-received"
+          ++ [ "${pkgs.coreutils}/bin/cat /etc/givc-agent/config.json" ];
         ExecStart =
           "${givc-agent}/bin/givc-agent --config /etc/givc-agent/config.json"
           + optionalString cfg.debug " --debug";

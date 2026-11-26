@@ -11,13 +11,16 @@ use tonic::{Request, Response, Status};
 
 use givc_common::pb::update::{
     self, AvailableUpdate, Generation, ImageInstallRequest, ImageInstallResponse,
-    ListGenerationsResponse, RegistryChangelogRequest, RegistryChangelogResponse,
+    ListGenerationsResponse, LocalCandidate, LocalCandidateRequest, LocalImportResponse,
+    LocalMetadata, LocalReceiveRequest, RegistryChangelogRequest, RegistryChangelogResponse,
     RegistryCredentials, RegistryDiscoverRequest, RegistryDiscoverResponse, RegistryPullRequest,
     RegistryPullResponse, SetGenerationResponse,
     update_server::{Update, UpdateServer},
 };
 
 use crate::config::UpdateConfig;
+
+mod local;
 
 pub type UpdateServiceServer = UpdateServer<UpdateService>;
 
@@ -35,6 +38,74 @@ impl UpdateService {
 
 #[tonic::async_trait]
 impl Update for UpdateService {
+    type ReceiveLocalImportStream =
+        Pin<Box<dyn Stream<Item = Result<LocalImportResponse, Status>> + Send>>;
+
+    async fn prepare_local_import(
+        &self,
+        request: Request<LocalMetadata>,
+    ) -> Result<Response<LocalCandidate>, Status> {
+        let candidate = local::prepare(request.into_inner()).await?;
+        Ok(Response::new(candidate))
+    }
+
+    async fn accept_local_import(
+        &self,
+        request: Request<LocalCandidateRequest>,
+    ) -> Result<Response<LocalCandidate>, Status> {
+        let candidate = local::accept(request.into_inner()).await?;
+        Ok(Response::new(candidate))
+    }
+
+    async fn discard_local_import(
+        &self,
+        request: Request<LocalCandidateRequest>,
+    ) -> Result<Response<update::Empty>, Status> {
+        local::discard(request.into_inner()).await?;
+        Ok(Response::new(update::Empty {}))
+    }
+
+    async fn candidate_status(
+        &self,
+        request: Request<LocalCandidateRequest>,
+    ) -> Result<Response<LocalImportResponse>, Status> {
+        let status = local::candidate_status(request.into_inner()).await?;
+        Ok(Response::new(status))
+    }
+
+    async fn receive_local_import(
+        &self,
+        request: Request<tonic::Streaming<LocalReceiveRequest>>,
+    ) -> Result<Response<Self::ReceiveLocalImportStream>, Status> {
+        local::require_role("receiver")?;
+        let (tx, rx) = mpsc::channel(local::RESPONSE_BUFFER_CAPACITY);
+        tokio::spawn(async move {
+            if let Err(error) = local::receive(request.into_inner(), tx.clone()).await {
+                let _ = tx.send(Err(error)).await;
+            }
+        });
+        Ok(Response::new(Box::pin(ReceiverStream::new(rx))))
+    }
+
+    type InstallCandidateStream =
+        Pin<Box<dyn Stream<Item = Result<ImageInstallResponse, Status>> + Send>>;
+
+    async fn install_candidate(
+        &self,
+        request: Request<LocalCandidateRequest>,
+    ) -> Result<Response<Self::InstallCandidateStream>, Status> {
+        local::require_role("host")?;
+        let id = request.into_inner().id;
+        local::validate_id(&id)?;
+        let (tx, rx) = mpsc::channel(local::RESPONSE_BUFFER_CAPACITY);
+        tokio::spawn(async move {
+            if let Err(error) = local::install(id, tx.clone()).await {
+                let _ = tx.send(Err(error)).await;
+            }
+        });
+        Ok(Response::new(Box::pin(ReceiverStream::new(rx))))
+    }
+
     async fn list_generations(
         &self,
         _request: Request<update::Empty>,
@@ -326,8 +397,10 @@ enum PullOutput {
 }
 
 fn parse_pull_line(line: &str) -> Result<Option<RegistryPullResponse>, Status> {
-    let output: PullOutput = serde_json::from_str(line)
-        .map_err(|err| Status::internal(format!("failed to parse ota-update JSONL: {err}")))?;
+    // FIXME: Temporary compatibility with ota-update's mixed text/JSONL stdout, matching Go.
+    let Ok(output) = serde_json::from_str::<PullOutput>(line) else {
+        return Ok(None);
+    };
 
     match output {
         PullOutput::Event(PullEvent::Ignored) => Ok(None),
@@ -806,7 +879,11 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_pull_jsonl() {
-        assert!(parse_pull_line("not json").is_err());
+    fn ignores_non_json_pull_output() {
+        assert!(
+            parse_pull_line("pull layout: /tmp/mock-destination")
+                .expect("human-readable output should be ignored")
+                .is_none()
+        );
     }
 }

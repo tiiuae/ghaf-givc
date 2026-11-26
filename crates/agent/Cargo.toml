@@ -32,6 +32,7 @@ prost-reflect = { workspace = true, features = ["serde"] }
 tokio = { workspace = true, features = [
   "macros",
   "net",
+  "io-util",
   "process",
   "rt-multi-thread",
   "signal",
