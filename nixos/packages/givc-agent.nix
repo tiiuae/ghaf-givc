@@ -8,7 +8,7 @@ pkgs.buildGoModule {
   inherit pname;
   version = "0.0.5";
   inherit src;
-  vendorHash = "sha256-Z6h7zbJmt0/H1LmPNmRUUU4wggN/F4CMOj4e6RsCn/Y=";
+  vendorHash = "sha256-ABlPEKubMkfrSMay+g8+pNJPS/OBJMs0WW2ERpR34/4=";
   buildInputs = [ pkgs.systemd ]; # For libudev headers
   subPackages = [
     "modules/cmd/${pname}"
