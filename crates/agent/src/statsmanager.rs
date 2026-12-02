@@ -3,10 +3,12 @@
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
+use std::path::Path;
 use std::process::Command;
 use std::sync::Mutex;
+use std::time::Instant;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use givc_common::tonic::RewrapErr;
 use procfs::Current;
 use tonic::{Request, Response, Status};
@@ -18,6 +20,14 @@ struct StatsState {
     jiffies: u64,
     totals: [u64; 10],
     processes: HashMap<u32, ProcessSample>,
+    network: Option<NetworkSample>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct NetworkSample {
+    received: u64,
+    transmitted: u64,
+    sampled_at: Instant,
 }
 
 #[derive(Debug, Clone)]
@@ -37,9 +47,21 @@ struct ProcessSnapshot {
     processes: HashMap<u32, ProcessSample>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct StatsController {
     state: Mutex<StatsState>,
+    network_interface: Option<String>,
+}
+
+impl Default for StatsController {
+    fn default() -> Self {
+        Self {
+            state: Mutex::new(StatsState::default()),
+            network_interface: std::env::var("GIVC_INTERNAL_INTERFACE")
+                .ok()
+                .filter(|interface| !interface.is_empty()),
+        }
+    }
 }
 
 impl StatsController {
@@ -54,11 +76,13 @@ impl StatsController {
         let memory = self.get_memory_stats()?;
         let load = self.get_load_stats()?;
         let process = self.get_process_stats()?;
+        let network = self.get_network_stats()?;
 
         Ok(givc_common::pb::stats::StatsResponse {
             memory: Some(memory),
             load: Some(load),
             process: Some(process),
+            network,
         })
     }
 
@@ -101,6 +125,66 @@ impl StatsController {
         let snapshot = collect_process_snapshot()?;
         let mut state = self.state.lock().expect("stats state poisoned");
         Ok(process_stats_from_snapshot(&mut state, snapshot))
+    }
+
+    /// Returns bytes transferred since the previous request on the configured interface.
+    ///
+    /// # Errors
+    /// Fails if the interface's byte counters cannot be read or parsed.
+    pub fn get_network_stats(&self) -> Result<Option<givc_common::pb::stats::NetworkStats>> {
+        let Some(interface) = &self.network_interface else {
+            return Ok(None);
+        };
+
+        let mut state = self.state.lock().expect("stats state poisoned");
+        let stats_dir = Path::new("/sys/class/net")
+            .join(interface)
+            .join("statistics");
+        let received = read_network_counter(&stats_dir, "rx_bytes")?;
+        let transmitted = read_network_counter(&stats_dir, "tx_bytes")?;
+        Ok(Some(network_stats_from_sample(
+            &mut state,
+            NetworkSample {
+                received,
+                transmitted,
+                sampled_at: Instant::now(),
+            },
+        )))
+    }
+}
+
+fn read_network_counter(stats_dir: &Path, name: &str) -> Result<u64> {
+    let path = stats_dir.join(name);
+    let value = std::fs::read_to_string(&path)
+        .with_context(|| format!("failed to read {}", path.display()))?;
+    value
+        .trim()
+        .parse()
+        .with_context(|| format!("failed to parse {}", path.display()))
+}
+
+fn network_stats_from_sample(
+    state: &mut StatsState,
+    sample: NetworkSample,
+) -> givc_common::pb::stats::NetworkStats {
+    let (received_bytes, transmitted_bytes, interval_nanoseconds) =
+        state.network.map_or((0, 0, 0), |previous| {
+            (
+                sample.received.saturating_sub(previous.received),
+                sample.transmitted.saturating_sub(previous.transmitted),
+                sample
+                    .sampled_at
+                    .checked_duration_since(previous.sampled_at)
+                    .map_or(0, |duration| {
+                        duration.as_nanos().min(u128::from(u64::MAX)) as u64
+                    }),
+            )
+        });
+    state.network = Some(sample);
+    givc_common::pb::stats::NetworkStats {
+        received_bytes,
+        transmitted_bytes,
+        interval_nanoseconds,
     }
 }
 
@@ -318,6 +402,7 @@ fn run_system_command_output(name: &str, args: &[&str]) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     fn snapshot(jiffies: u64, user: u64, sys: u64, rss: u64) -> ProcessSnapshot {
         let mut processes = HashMap::new();
@@ -360,6 +445,39 @@ mod tests {
         assert_eq!(stats.cpu_processes[0].name, "alpha");
         assert_eq!(stats.mem_processes[0].res_set_size, 456);
         assert_eq!(stats.total_cycles, 50);
+    }
+
+    #[test]
+    fn network_stats_use_deltas_and_reset_decreased_counters() {
+        let mut state = StatsState::default();
+        let start = Instant::now();
+        let sample = |received, transmitted, sampled_at| NetworkSample {
+            received,
+            transmitted,
+            sampled_at,
+        };
+
+        let first = network_stats_from_sample(&mut state, sample(100, 200, start));
+        assert_eq!(first.received_bytes, 0);
+        assert_eq!(first.transmitted_bytes, 0);
+        assert_eq!(first.interval_nanoseconds, 0);
+
+        let second =
+            network_stats_from_sample(&mut state, sample(140, 230, start + Duration::from_secs(2)));
+        assert_eq!(second.received_bytes, 40);
+        assert_eq!(second.transmitted_bytes, 30);
+        assert_eq!(second.interval_nanoseconds, 2_000_000_000);
+
+        let reset =
+            network_stats_from_sample(&mut state, sample(10, 250, start + Duration::from_secs(3)));
+        assert_eq!(reset.received_bytes, 0);
+        assert_eq!(reset.transmitted_bytes, 20);
+        assert_eq!(reset.interval_nanoseconds, 1_000_000_000);
+
+        let next =
+            network_stats_from_sample(&mut state, sample(15, 255, start + Duration::from_secs(4)));
+        assert_eq!(next.received_bytes, 5);
+        assert_eq!(next.transmitted_bytes, 5);
     }
 
     #[test]
