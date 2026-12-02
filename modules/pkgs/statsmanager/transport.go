@@ -65,10 +65,17 @@ func (s *StatsServer) GetStats(ctx context.Context, req *stats_api.StatsRequest)
 		return nil, fmt.Errorf("cannot get process statistics")
 	}
 
+	networkstats, err := s.Controller.GetNetworkStats(ctx)
+	if err != nil {
+		log.Infof("[GetStats] Error getting network statistics: %v\n", err)
+		return nil, fmt.Errorf("cannot get network statistics: %w", err)
+	}
+
 	return &stats_api.StatsResponse{
 		Memory:  memorystats,
 		Load:    loadstats,
 		Process: processstats,
+		Network: networkstats,
 	}, nil
 }
 

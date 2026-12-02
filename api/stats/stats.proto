@@ -42,11 +42,19 @@ message MemoryStats {
     uint64 Cached = 4;
 }
 
+// Bytes transferred since the previous stats request on internal network interface
+message NetworkStats {
+    uint64 ReceivedBytes = 1;
+    uint64 TransmittedBytes = 2;
+    uint64 IntervalNanoseconds = 3;
+}
+
 // Combined stats response message
 message StatsResponse {
     MemoryStats Memory = 1;
     LoadStats Load = 2;
     ProcessStats Process = 3;
+    NetworkStats Network = 4;
 }
 
 message SysinfoResponse {
