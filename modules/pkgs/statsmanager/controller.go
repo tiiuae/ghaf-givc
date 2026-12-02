@@ -10,10 +10,12 @@ import (
 	"iter"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	stats_api "givc/modules/api/stats"
 )
@@ -66,14 +68,22 @@ type process struct {
 }
 
 type StatsController struct {
-	mu        sync.Mutex
-	jiffies   uint64
-	processes map[uint64]process
-	totals    []uint64
+	mu                 sync.Mutex
+	jiffies            uint64
+	processes          map[uint64]process
+	totals             []uint64
+	networkInterface   string
+	networkReceived    uint64
+	networkTransmitted uint64
+	networkSampleTime  time.Time
 }
 
 func NewController() (*StatsController, error) {
-	return &StatsController{jiffies: 0, processes: make(map[uint64]process), totals: make([]uint64, SysGuestNice+1)}, nil
+	return &StatsController{
+		processes:        make(map[uint64]process),
+		totals:           make([]uint64, SysGuestNice+1),
+		networkInterface: os.Getenv("GIVC_INTERNAL_INTERFACE"),
+	}, nil
 }
 
 // GetMemoryStats retrieves memory statistics from the system.
@@ -299,6 +309,65 @@ outer:
 	}
 
 	return &stats_api.ProcessStats{CpuProcesses: cpuProcs, MemProcesses: memProcs, UserCycles: usercycles, SysCycles: syscycles, TotalCycles: djiffies, Total: 0, Running: 0}, nil
+}
+
+// GetNetworkStats returns bytes transferred since the previous sample of the
+// interface configured by GIVC_INTERNAL_INTERFACE, or nil if it is unset.
+func (c *StatsController) GetNetworkStats(ctx context.Context) (*stats_api.NetworkStats, error) {
+	if ctx == nil {
+		return nil, fmt.Errorf("context cannot be nil")
+	}
+	if c.networkInterface == "" {
+		return nil, nil
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	readCounter := func(name string) (uint64, error) {
+		data, err := os.ReadFile(filepath.Join("/sys/class/net", c.networkInterface, "statistics", name))
+		if err != nil {
+			return 0, fmt.Errorf("read %s for %s: %w", name, c.networkInterface, err)
+		}
+		value, err := strconv.ParseUint(strings.TrimSpace(string(data)), 10, 64)
+		if err != nil {
+			return 0, fmt.Errorf("parse %s for %s: %w", name, c.networkInterface, err)
+		}
+		return value, nil
+	}
+	received, err := readCounter("rx_bytes")
+	if err != nil {
+		return nil, err
+	}
+	transmitted, err := readCounter("tx_bytes")
+	if err != nil {
+		return nil, err
+	}
+	return c.networkDelta(received, transmitted, time.Now()), nil
+}
+
+// networkDelta updates the baseline. The caller holds mu.
+func (c *StatsController) networkDelta(received, transmitted uint64, sampledAt time.Time) *stats_api.NetworkStats {
+	var receivedBytes, transmittedBytes, intervalNanoseconds uint64
+	if !c.networkSampleTime.IsZero() {
+		if interval := sampledAt.Sub(c.networkSampleTime); interval > 0 {
+			intervalNanoseconds = uint64(interval.Nanoseconds())
+		}
+		if received >= c.networkReceived {
+			receivedBytes = received - c.networkReceived
+		}
+		if transmitted >= c.networkTransmitted {
+			transmittedBytes = transmitted - c.networkTransmitted
+		}
+	}
+	c.networkReceived = received
+	c.networkTransmitted = transmitted
+	c.networkSampleTime = sampledAt
+	return &stats_api.NetworkStats{
+		ReceivedBytes:       receivedBytes,
+		TransmittedBytes:    transmittedBytes,
+		IntervalNanoseconds: intervalNanoseconds,
+	}
 }
 
 // GetSysinfo retrieves host sysinfo in typed form.
