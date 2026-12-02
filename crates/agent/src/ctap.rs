@@ -73,34 +73,22 @@ impl pb::ctap::ctap_server::Ctap for CtapService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
-    struct TestHelper(std::path::PathBuf);
+    struct TestHelper(tempfile::TempPath);
 
     impl TestHelper {
         fn new(script: &str) -> Self {
             use std::os::unix::fs::PermissionsExt;
 
-            let unique = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock after epoch")
-                .as_nanos();
-            let path = std::env::temp_dir()
-                .join(format!("givc-ctap-helper-{}-{unique}", std::process::id()));
-            std::fs::write(&path, script).expect("write helper script");
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
+            let mut file = tempfile::NamedTempFile::new().expect("create helper file");
+            std::io::Write::write_all(&mut file, script.as_bytes()).expect("write helper script");
+            std::fs::set_permissions(file.path(), std::fs::Permissions::from_mode(0o700))
                 .expect("make helper executable");
-            Self(path)
+            Self(file.into_temp_path())
         }
 
         fn path(&self) -> &std::path::Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TestHelper {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
+            self.0.as_ref()
         }
     }
 
