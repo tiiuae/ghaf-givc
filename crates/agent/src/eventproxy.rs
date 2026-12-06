@@ -4,11 +4,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -22,7 +17,6 @@ use givc_common::address::EndpointAddress;
 use givc_common::pb::reflection::EVENT_DESCRIPTOR;
 use givc_common::types::TransportConfig as CommonTransportConfig;
 use givc_common::{pb, tonic::RewrapErr};
-use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio_listener::{Listener, ListenerAddress, SystemOptions, UserOptions};
 use tokio_stream::StreamExt;
@@ -166,9 +160,8 @@ impl EventProxyController {
         }
     }
 
-    fn wait_for_consumer(
+    async fn wait_for_consumer(
         &self,
-        handle: &Handle,
         tls: Option<givc_client::endpoint::TlsConfig>,
         shutdown: &mut crate::runtime::AgentShutdown,
     ) -> Result<ClientEndpointConfig> {
@@ -183,12 +176,10 @@ impl EventProxyController {
                 bail!("event: consumer not ready");
             }
 
-            let connect = handle.block_on(async {
-                tokio::select! {
-                    () = shutdown.cancelled() => None,
-                    result = endpoint.connect() => Some(result),
-                }
-            });
+            let connect = tokio::select! {
+                () = shutdown.cancelled() => None,
+                result = endpoint.connect() => Some(result),
+            };
             let Some(connect) = connect else {
                 bail!("event: shutdown while connecting to consumer");
             };
@@ -199,12 +190,10 @@ impl EventProxyController {
                 }
                 Err(err) => {
                     warn!(error = %err, "event: consumer not ready, retrying in 1 second");
-                    let cancelled = handle.block_on(async {
-                        tokio::select! {
-                            () = shutdown.cancelled() => true,
-                            () = tokio::time::sleep(Duration::from_secs(1)) => false,
-                        }
-                    });
+                    let cancelled = tokio::select! {
+                        () = shutdown.cancelled() => true,
+                        () = tokio::time::sleep(Duration::from_secs(1)) => false,
+                    };
                     if cancelled {
                         bail!("event: shutdown while waiting for consumer");
                     }
@@ -227,7 +216,7 @@ impl EventProxyController {
         Ok((device, device_info))
     }
 
-    fn monitor_input_device(
+    async fn monitor_input_device(
         &self,
         target_device: &str,
         shutdown: &crate::runtime::AgentShutdown,
@@ -269,7 +258,13 @@ impl EventProxyController {
                 return Ok(path);
             }
 
-            thread::sleep(Duration::from_secs(1));
+            let mut shutdown = shutdown.clone();
+            tokio::select! {
+                () = shutdown.cancelled() => {
+                    bail!("event: shutdown while monitoring input devices");
+                },
+                () = tokio::time::sleep(Duration::from_secs(1)) => {},
+            }
         }
     }
 
@@ -475,192 +470,181 @@ async fn start_event_proxy_service(
         }));
     }
 
-    let handle = Handle::current();
     let config = config.clone();
-    let worker_shutdown = shutdown.clone();
-    let worker = tokio::task::spawn_blocking(move || {
-        let mut worker_shutdown = worker_shutdown;
+    Ok(tokio::spawn(async move {
+        let mut worker_shutdown = shutdown;
         // Keep Go's producer/server split: capture and injection run as independent workers so a
         // restart in one role does not stall the other.
         loop {
             if worker_shutdown.is_cancelled() {
                 return;
             }
-            let result =
-                run_event_proxy_producer(&handle, &config, &event, worker_shutdown.clone());
+            let result = run_event_proxy_producer(&config, &event, worker_shutdown.clone()).await;
             match result {
                 Ok(()) => return,
                 Err(err) => {
                     warn!(error = %err, "event: producer stopped, retrying device discovery and registration");
-                    if wait_event_producer_retry(&handle, &mut worker_shutdown) {
+                    if wait_event_producer_retry(&mut worker_shutdown).await {
                         return;
                     }
                 }
             }
         }
-    });
-
-    Ok(tokio::spawn(async move {
-        if let Err(err) = worker.await {
-            error!(error = %err, "event: producer worker failed");
-        }
     }))
 }
 
-fn wait_event_producer_retry(
-    handle: &Handle,
-    shutdown: &mut crate::runtime::AgentShutdown,
-) -> bool {
-    handle.block_on(async {
-        tokio::select! {
-            () = shutdown.cancelled() => true,
-            () = tokio::time::sleep(Duration::from_secs(1)) => false,
-        }
-    })
+async fn wait_event_producer_retry(shutdown: &mut crate::runtime::AgentShutdown) -> bool {
+    tokio::select! {
+        () = shutdown.cancelled() => true,
+        () = tokio::time::sleep(Duration::from_secs(1)) => false,
+    }
 }
 
-fn run_event_proxy_producer(
-    handle: &Handle,
+async fn run_event_proxy_producer(
     config: &AgentConfig,
     event: &EventConfig,
     mut shutdown: crate::runtime::AgentShutdown,
 ) -> Result<()> {
     let controller = EventProxyController::new(event.transport.clone());
-    let handler = controller.monitor_input_device(&event.device, &shutdown)?;
-    let (mut dev, device_info) = controller.open_and_extract(&handler)?;
-    dev.set_nonblocking(true)
-        .context("unable to set event device nonblocking")?;
+    let handler = controller
+        .monitor_input_device(&event.device, &shutdown)
+        .await?;
+    let (dev, device_info) = controller.open_and_extract(&handler)?;
+    let event_stream = dev
+        .into_event_stream()
+        .context("unable to create async event stream")?;
+    let endpoint = controller
+        .wait_for_consumer(config.network.tls_config.clone(), &mut shutdown)
+        .await?;
+    let channel = tokio::select! {
+        () = shutdown.cancelled() => return Ok(()),
+        result = endpoint.connect() => result?,
+    };
+    let mut client = pb::eventproxy::event_service_client::EventServiceClient::new(channel);
 
-    let endpoint =
-        controller.wait_for_consumer(handle, config.network.tls_config.clone(), &mut shutdown)?;
-    handle.block_on(async {
-        let channel = tokio::select! {
-            () = shutdown.cancelled() => return Ok(()),
-            result = endpoint.connect() => result?,
-        };
-        let mut client = pb::eventproxy::event_service_client::EventServiceClient::new(channel);
+    tokio::select! {
+        () = shutdown.cancelled() => return Ok(()),
+        result = client.register_device(device_info) => { result?; },
+    }
 
-        tokio::select! {
-            () = shutdown.cancelled() => return Ok(()),
-            result = client.register_device(device_info.clone()) => { result?; },
-        }
-
-        let (tx, rx) = mpsc::channel::<pb::eventproxy::InputEvent>(32);
-        let stream = ReceiverStream::new(rx);
-        let stopping = Arc::new(AtomicBool::new(false));
-        let reader_stopping = stopping.clone();
-        let send_thread =
-            thread::spawn(move || stream_device_events(&mut dev, tx, reader_stopping));
-        let response = match finish_event_reader_and_rpc(
-            send_thread,
-            client.stream_events(Request::new(stream)),
-            &mut shutdown,
-            stopping,
-        )
-        .await?
-        {
-            Some(response) => response.into_inner(),
-            None => return Ok(()),
-        };
-        info!(status = %response.status, "event: producer stream completed");
-        Ok::<_, anyhow::Error>(())
-    })?;
-
+    let (tx, rx) = mpsc::channel::<pb::eventproxy::InputEvent>(32);
+    let stream = ReceiverStream::new(rx);
+    let reader = tokio::spawn(stream_device_events(event_stream, tx, shutdown.clone()));
+    let response = match finish_event_reader_and_rpc(
+        reader,
+        client.stream_events(Request::new(stream)),
+        &mut shutdown,
+    )
+    .await?
+    {
+        Some(response) => response.into_inner(),
+        None => return Ok(()),
+    };
+    info!(status = %response.status, "event: producer stream completed");
     Ok(())
 }
 
-fn stream_device_events(
-    dev: &mut Device,
+async fn stream_device_events<S>(
+    mut events: S,
     tx: mpsc::Sender<pb::eventproxy::InputEvent>,
-    stopping: Arc<AtomicBool>,
-) -> Result<()> {
+    mut shutdown: crate::runtime::AgentShutdown,
+) -> Result<()>
+where
+    S: futures_util::Stream<Item = std::io::Result<InputEvent>> + Unpin,
+{
     loop {
-        if stopping.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        match dev.fetch_events() {
-            Ok(events) => {
-                for event in events {
-                    if stopping.load(Ordering::Acquire) {
-                        return Ok(());
-                    }
-                    if tx.blocking_send(input_event_to_message(&event)).is_err() {
-                        return Ok(());
+        tokio::select! {
+            () = shutdown.cancelled() => return Ok(()),
+            event = events.next() => match event {
+                Some(Ok(event)) => {
+                    let message = input_event_to_message(&event);
+                    tokio::select! {
+                        biased;
+                        () = shutdown.cancelled() => return Ok(()),
+                        result = tx.send(message) => {
+                            if result.is_err() {
+                                return Ok(());
+                            }
+                        }
                     }
                 }
-            }
-            Err(err) if is_device_disconnect_io(&err) => {
-                return Err(anyhow::Error::msg("device disconnected"));
-            }
-            Err(_) => {
-                thread::sleep(Duration::from_millis(10));
+                Some(Err(err)) if is_device_disconnect_io(&err) => {
+                    return Err(anyhow::Error::msg("event: device disconnected"));
+                }
+                Some(Err(_)) => {
+                    tokio::select! {
+                        () = shutdown.cancelled() => return Ok(()),
+                        () = tokio::time::sleep(Duration::from_millis(10)) => {},
+                    }
+                }
+                None => return Ok(()),
             }
         }
     }
 }
 
 async fn finish_event_reader_and_rpc<F, T>(
-    reader: thread::JoinHandle<Result<()>>,
+    mut reader: tokio::task::JoinHandle<Result<()>>,
     rpc: F,
     shutdown: &mut crate::runtime::AgentShutdown,
-    stopping: Arc<AtomicBool>,
 ) -> Result<Option<T>>
 where
     F: std::future::Future<Output = std::result::Result<T, Status>>,
 {
     tokio::pin!(rpc);
-    let mut reader = tokio::task::spawn_blocking(move || reader.join());
     let mut reader_result = None;
     let mut rpc_result = None;
+    let mut shutdown_deadline = None;
 
     while reader_result.is_none() || rpc_result.is_none() {
-        if shutdown.is_cancelled() {
-            stopping.store(true, Ordering::Release);
-            let deadline = shutdown
-                .deadline()
-                .unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(4));
+        if let Some(deadline) = shutdown_deadline {
             let drained = tokio::time::timeout_at(deadline, async {
                 while reader_result.is_none() || rpc_result.is_none() {
                     tokio::select! {
                         result = &mut reader, if reader_result.is_none() => reader_result = Some(result),
-                        result = &mut rpc, if rpc_result.is_none() => {
-                            if result.is_err() {
-                                stopping.store(true, Ordering::Release);
-                            }
-                            rpc_result = Some(result);
-                        }
+                        result = &mut rpc, if rpc_result.is_none() => rpc_result = Some(result),
                     }
                 }
             })
             .await;
             if drained.is_err() {
+                reader.abort();
                 return Ok(None);
             }
             break;
         }
 
         tokio::select! {
-            result = &mut reader, if reader_result.is_none() => reader_result = Some(result),
-            result = &mut rpc, if rpc_result.is_none() => {
-                if result.is_err() {
-                    stopping.store(true, Ordering::Release);
+            result = &mut reader, if reader_result.is_none() => {
+                reader_result = Some(result);
+                if reader_result.as_ref().is_some_and(Result::is_err) {
+                    return Err(anyhow::anyhow!("event: async device reader task failed"));
                 }
+            },
+            result = &mut rpc, if rpc_result.is_none() => {
                 rpc_result = Some(result);
+                if reader_result.is_none() {
+                    reader.abort();
+                    reader_result = Some(Ok(Ok(())));
+                }
             }
-            () = shutdown.cancelled() => stopping.store(true, Ordering::Release),
+            () = shutdown.cancelled() => {
+                shutdown_deadline = Some(
+                    shutdown.deadline().unwrap_or_else(|| {
+                        tokio::time::Instant::now() + Duration::from_secs(4)
+                    })
+                );
+            }
         }
     }
 
-    match reader_result
-        .expect("reader loop completed")
-        .context("event reader join task failed")?
-    {
+    match reader_result.expect("reader task completed") {
         Ok(Ok(())) => {}
         Ok(Err(err)) => return Err(err),
-        Err(_) => bail!("event: device reader thread panicked"),
+        Err(_) => bail!("event: async device reader task failed"),
     }
 
-    Ok(Some(rpc_result.expect("RPC loop completed")?))
+    Ok(Some(rpc_result.expect("RPC completed")?))
 }
 
 fn event_server_listener_address(event: &EventConfig) -> Result<ListenerAddress> {
@@ -818,6 +802,52 @@ mod tests {
         InputEvent::new(event_type, code, value)
     }
 
+    #[tokio::test]
+    async fn event_stream_forwards_events_in_order() {
+        let input = vec![
+            Ok(event(evdev::EventType::KEY.0, KeyCode::BTN_LEFT.0, 1)),
+            Ok(event(evdev::EventType::SYNCHRONIZATION.0, SYN_REPORT, 0)),
+            Ok(event(evdev::EventType::KEY.0, KeyCode::BTN_LEFT.0, 0)),
+        ];
+        let stream = futures_util::stream::iter(input);
+        let (tx, mut rx) = mpsc::channel(4);
+        let (_trigger, shutdown) = crate::runtime::AgentShutdown::channel();
+
+        stream_device_events(stream, tx, shutdown).await.unwrap();
+
+        let mut forwarded = Vec::new();
+        while let Some(event) = rx.recv().await {
+            forwarded.push(event);
+        }
+        assert_eq!(
+            forwarded
+                .iter()
+                .map(|event| (event.r#type, event.code, event.value))
+                .collect::<Vec<_>>(),
+            vec![
+                (1, u32::from(KeyCode::BTN_LEFT.0), 1),
+                (0, u32::from(SYN_REPORT), 0),
+                (1, u32::from(KeyCode::BTN_LEFT.0), 0),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn event_stream_reports_device_disconnect() {
+        let stream =
+            futures_util::stream::iter(vec![Err(std::io::Error::from_raw_os_error(libc::ENODEV))]);
+        let (tx, _) = mpsc::channel(1);
+        let (_trigger, shutdown) = crate::runtime::AgentShutdown::channel();
+
+        let result = stream_device_events(stream, tx, shutdown).await;
+
+        assert!(result.is_err());
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "event: device disconnected"
+        );
+    }
+
     #[test]
     fn parses_udev_device_type_with_mouse_precedence() {
         let data = "E:ID_INPUT_KEYBOARD=1\nE:ID_INPUT_JOYSTICK=1\nE:ID_INPUT_MOUSE=1\n";
@@ -889,11 +919,9 @@ mod tests {
         drop(listener);
         let controller =
             EventProxyController::new(event_config("tcp", "127.0.0.1", &port).transport);
-        let handle = Handle::current();
         let (trigger, mut shutdown) = crate::runtime::AgentShutdown::channel();
-        let worker = tokio::task::spawn_blocking(move || {
-            controller.wait_for_consumer(&handle, None, &mut shutdown)
-        });
+        let worker =
+            tokio::spawn(async move { controller.wait_for_consumer(None, &mut shutdown).await });
         tokio::time::sleep(Duration::from_millis(20)).await;
         trigger.trigger();
 
@@ -906,41 +934,45 @@ mod tests {
 
     #[tokio::test]
     async fn event_reader_drain_polls_stream_while_joining_reader() {
-        let (tx, mut rx) = mpsc::channel(1);
-        let reader = thread::spawn(move || -> Result<()> {
-            tx.blocking_send(1)?;
-            tx.blocking_send(2)?;
-            Ok(())
-        });
+        let (tx, rx) = mpsc::channel(1);
+        let (_trigger, shutdown) = crate::runtime::AgentShutdown::channel();
+        let reader = tokio::spawn(stream_device_events(
+            futures_util::stream::iter(vec![
+                Ok(event(evdev::EventType::KEY.0, KeyCode::BTN_LEFT.0, 1)),
+                Ok(event(evdev::EventType::KEY.0, KeyCode::BTN_LEFT.0, 0)),
+            ]),
+            tx,
+            shutdown,
+        ));
         let rpc = async move {
             let mut received = 0;
-            while rx.recv().await.is_some() {
+            let mut stream = ReceiverStream::new(rx);
+            while stream.next().await.is_some() {
                 received += 1;
             }
             Ok::<_, Status>(received)
         };
         let (_trigger, mut shutdown) = crate::runtime::AgentShutdown::channel();
 
-        let response = finish_event_reader_and_rpc(
-            reader,
-            rpc,
-            &mut shutdown,
-            Arc::new(AtomicBool::new(false)),
-        )
-        .await
-        .unwrap();
+        let response = finish_event_reader_and_rpc(reader, rpc, &mut shutdown)
+            .await
+            .unwrap();
 
         assert_eq!(response, Some(2));
     }
 
     #[tokio::test]
-    async fn shutdown_drains_rpc_while_reader_channel_is_full() {
+    async fn shutdown_cancels_reader_blocked_on_full_channel_and_drains_rpc() {
         let (tx, mut rx) = mpsc::channel(1);
-        let reader = thread::spawn(move || -> Result<()> {
-            tx.blocking_send(1)?;
-            tx.blocking_send(2)?;
-            Ok(())
-        });
+        let (trigger, mut shutdown) = crate::runtime::AgentShutdown::channel();
+        let reader = tokio::spawn(stream_device_events(
+            futures_util::stream::iter(vec![
+                Ok(event(evdev::EventType::KEY.0, KeyCode::BTN_LEFT.0, 1)),
+                Ok(event(evdev::EventType::KEY.0, KeyCode::BTN_LEFT.0, 0)),
+            ]),
+            tx,
+            shutdown.clone(),
+        ));
         let (resume_tx, resume_rx) = tokio::sync::oneshot::channel();
         let rpc = async move {
             let _ = resume_rx.await;
@@ -950,12 +982,10 @@ mod tests {
             }
             Ok::<_, Status>(received)
         };
-        let (trigger, mut shutdown) = crate::runtime::AgentShutdown::channel();
-        let stopping = Arc::new(AtomicBool::new(false));
-        let worker_stopping = stopping.clone();
-        let worker = tokio::spawn(async move {
-            finish_event_reader_and_rpc(reader, rpc, &mut shutdown, worker_stopping).await
-        });
+        let worker =
+            tokio::spawn(
+                async move { finish_event_reader_and_rpc(reader, rpc, &mut shutdown).await },
+            );
         tokio::time::sleep(Duration::from_millis(20)).await;
         trigger.trigger();
         resume_tx.send(()).unwrap();
@@ -965,16 +995,13 @@ mod tests {
             .expect("reader and RPC must drain before deadline")
             .expect("drain task must finish")
             .unwrap();
-        assert_eq!(response, Some(2));
-        assert!(stopping.load(Ordering::Acquire));
+        assert_eq!(response, Some(1));
     }
 
     #[tokio::test]
     async fn shutdown_interrupts_event_producer_retry_delay() {
-        let handle = Handle::current();
         let (trigger, mut shutdown) = crate::runtime::AgentShutdown::channel();
-        let waiter =
-            tokio::task::spawn_blocking(move || wait_event_producer_retry(&handle, &mut shutdown));
+        let waiter = tokio::spawn(async move { wait_event_producer_retry(&mut shutdown).await });
         tokio::time::sleep(Duration::from_millis(20)).await;
         trigger.trigger();
 

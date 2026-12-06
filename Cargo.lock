@@ -1145,8 +1145,10 @@ checksum = "25b686663ba7f08d92880ff6ba22170f1df4e83629341cba34cf82cd65ebea99"
 dependencies = [
  "bitvec",
  "cfg-if",
+ "futures-core",
  "libc",
  "nix 0.29.0",
+ "tokio",
 ]
 
 [[package]]

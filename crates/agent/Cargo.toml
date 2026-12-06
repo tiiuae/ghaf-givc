@@ -11,7 +11,7 @@ anyhow.workspace = true
 clap = { workspace = true, features = ["derive", "env"] }
 futures-util.workspace = true
 cedar-policy.workspace = true
-evdev = "0.13.2"
+evdev = { version = "0.13.2", features = ["tokio", "stream-trait"] }
 http-body-util.workspace = true
 givc-client = { path = "../client" }
 givc-common = { path = "../common" }
