@@ -541,12 +541,102 @@ fn app_success() -> anyhow::Result<ApplicationResponse> {
     Ok(res)
 }
 
+#[derive(Debug, PartialEq)]
+enum RegistrationAction {
+    Publish,
+    GuestLocal,
+    Reject,
+}
+
+fn registration_action(
+    req: &RegistryRequest,
+    peer: &str,
+    slots: &str,
+    host: &str,
+    has_address: impl Fn(&std::net::IpAddr) -> bool,
+) -> RegistrationAction {
+    let Some(endpoint) = &req.transport else {
+        return RegistrationAction::Reject;
+    };
+    let is_slot = |name: &str| slots.split_whitespace().any(|slot| slot == name);
+    let agent = VmName::Vm(peer).agent_service();
+    let vm = VmName::Vm(peer).vm_service();
+    let reserved_agent = slots
+        .split_whitespace()
+        .any(|slot| VmName::Vm(slot).agent_service() == req.name);
+    let reserved_vm = slots
+        .split_whitespace()
+        .any(|slot| VmName::Vm(slot).vm_service() == req.name);
+    if !is_slot(peer) && !reserved_agent && !reserved_vm && !is_slot(&endpoint.name) {
+        return RegistrationAction::Publish;
+    }
+    let valid_endpoint = endpoint.name == peer
+        && endpoint.protocol == "tcp"
+        && endpoint.port == "9000"
+        && endpoint.address.parse().is_ok_and(|ip| has_address(&ip))
+        && req
+            .state
+            .as_ref()
+            .is_some_and(|state| state.name == req.name);
+    if !valid_endpoint {
+        return RegistrationAction::Reject;
+    }
+    let Ok(kind) = UnitType::try_from(req.r#type) else {
+        return RegistrationAction::Reject;
+    };
+    if kind.vm != VmType::AppVM {
+        return RegistrationAction::Reject;
+    }
+    match kind.service {
+        ServiceType::Mgr if is_slot(peer) && req.name == agent && req.parent == vm => {
+            RegistrationAction::Publish
+        }
+        ServiceType::VM if peer == host && reserved_vm && req.parent == agent => {
+            RegistrationAction::Publish
+        }
+        // The poweroff unit is addressed through its VM's agent. Its unqualified
+        // name is shared by all guests and must not overwrite a global entry.
+        ServiceType::Svc
+            if is_slot(peer)
+                && req.name == "ghaf-crosvm-poweroff.service"
+                && req.parent == agent =>
+        {
+            RegistrationAction::GuestLocal
+        }
+        _ => RegistrationAction::Reject,
+    }
+}
+
 #[tonic::async_trait]
 impl pb::admin_service_server::AdminService for AdminService {
     async fn register_service(
         &self,
         request: tonic::Request<RegistryRequest>,
     ) -> std::result::Result<tonic::Response<pb::RegistryResponse>, tonic::Status> {
+        if let Ok(slots) = std::env::var("GIVC_PINNED_PEERS") {
+            let security = request
+                .extensions()
+                .get::<crate::utils::x509::SecurityInfo>()
+                .ok_or_else(|| Status::unauthenticated("Missing peer identity"))?;
+            let peer = security
+                .hostname()
+                .ok_or_else(|| Status::unauthenticated("Missing peer name"))?;
+            let host = std::env::var("GIVC_RUNTIME_HOST")
+                .map_err(|_| Status::failed_precondition("Missing GIVC host identity"))?;
+            match registration_action(request.get_ref(), peer, &slots, &host, |ip| {
+                security.check_address(ip)
+            }) {
+                RegistrationAction::Reject => {
+                    return Err(Status::permission_denied(
+                        "Registration does not belong to this peer",
+                    ));
+                }
+                RegistrationAction::GuestLocal => {
+                    return Ok(Response::new(RegistryResponse { error: None }));
+                }
+                RegistrationAction::Publish => {}
+            }
+        }
         let req = request.into_inner();
 
         info!("Registering service {:?}", req);
@@ -1130,6 +1220,57 @@ impl pb::admin_service_server::AdminService for AdminService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runtime_registration_is_scoped_to_the_authenticated_slot() {
+        let slot = "rtapp-1-vm";
+        let other = "rtapp-2-vm";
+        let host = "ghaf-host";
+        let peers = "rtapp-1-vm rtapp-2-vm";
+        let addr = "192.168.100.103";
+        let agent = VmName::Vm(slot).agent_service();
+        let vm = VmName::Vm(slot).vm_service();
+        let mut req = RegistryRequest {
+            name: agent.clone(),
+            parent: vm.clone(),
+            r#type: 12,
+            state: Some(pb::systemd::UnitStatus {
+                name: agent.clone(),
+                ..Default::default()
+            }),
+            transport: Some(pb::TransportConfig {
+                name: slot.into(),
+                address: addr.into(),
+                protocol: "tcp".into(),
+                port: "9000".into(),
+            }),
+        };
+        let check = |req: &RegistryRequest, peer| {
+            registration_action(req, peer, peers, host, |ip| ip.to_string() == addr)
+        };
+        assert_eq!(check(&req, slot), RegistrationAction::Publish);
+        assert_eq!(check(&req, other), RegistrationAction::Reject);
+        assert_eq!(check(&req, host), RegistrationAction::Reject);
+        req.transport.as_mut().unwrap().address = "192.168.100.104".into();
+        assert_eq!(check(&req, slot), RegistrationAction::Reject);
+        req.transport.as_mut().unwrap().address = addr.into();
+        req.parent = agent.clone();
+        req.name = "ghaf-crosvm-poweroff.service".into();
+        req.state.as_mut().unwrap().name = req.name.clone();
+        req.r#type = 13;
+        assert_eq!(check(&req, slot), RegistrationAction::GuestLocal);
+        req.name = vm;
+        req.state.as_mut().unwrap().name = req.name.clone();
+        req.parent = VmName::Vm(host).agent_service();
+        req.transport.as_mut().unwrap().name = host.into();
+        req.r#type = 11;
+        assert_eq!(check(&req, host), RegistrationAction::Publish);
+        assert_eq!(check(&req, other), RegistrationAction::Reject);
+        req.name = VmName::Vm("business-vm").vm_service();
+        req.state.as_mut().unwrap().name = req.name.clone();
+        assert_eq!(check(&req, host), RegistrationAction::Publish);
+        assert_eq!(check(&req, slot), RegistrationAction::Reject);
+    }
 
     #[test]
     fn test_locale_validator() -> anyhow::Result<()> {

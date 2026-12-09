@@ -15,13 +15,31 @@ use tonic_middleware::RequestInterceptor;
 
 /// Extract `SecurityInfo` from the peer certificate in the request.
 fn security_info_from_request<T>(req: &HttpRequest<T>) -> Result<SecurityInfo, Status> {
-    req.extensions()
+    let chain = req
+        .extensions()
         .get::<TlsConnectInfo<ListenerConnectInfo>>()
         .and_then(TlsConnectInfo::peer_certs)
-        .ok_or_else(|| Status::unauthenticated("No peer certificate"))?
-        .iter()
-        .find_map(|cert| SecurityInfo::try_from(cert.as_ref()).ok())
-        .ok_or_else(|| Status::unauthenticated("Can't parse certificate"))
+        .ok_or_else(|| Status::unauthenticated("No peer certificate"))?;
+    let leaf = chain
+        .first()
+        .ok_or_else(|| Status::unauthenticated("Empty peer chain"))?;
+    let info = SecurityInfo::try_from(leaf.as_ref())
+        .map_err(|_| Status::unauthenticated("Can't parse peer certificate"))?;
+    if let Some(dir) = givc_client::endpoint::pinned_peer_dir(info.hostname())
+        .map_err(|_| Status::unauthenticated("Runtime slot is no longer configured"))?
+    {
+        verify_active_leaf(&dir, leaf.as_ref())?;
+    }
+    Ok(info)
+}
+
+fn verify_active_leaf(dir: &std::path::Path, leaf: &[u8]) -> Result<(), Status> {
+    let active = std::fs::read(dir.join("leaf.der"))
+        .map_err(|_| Status::unauthenticated("Peer has no active credential"))?;
+    if active != leaf {
+        return Err(Status::unauthenticated("Peer credential has been retired"));
+    }
+    Ok(())
 }
 
 /// Extract transport info from the request extensions.
@@ -94,4 +112,32 @@ pub fn ensure_host<R>(req: &Request<R>, hostnames: &[&str]) -> Result<(), Status
                 hostnames.join(", ")
             ))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slot_rotation_invalidates_the_old_leaf_on_the_next_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let pin = dir.path().join("leaf.der");
+        std::fs::write(&pin, b"old leaf").unwrap();
+        verify_active_leaf(dir.path(), b"old leaf").unwrap();
+        std::fs::write(&pin, b"new leaf").unwrap();
+        assert_eq!(
+            verify_active_leaf(dir.path(), b"old leaf")
+                .unwrap_err()
+                .code(),
+            tonic::Code::Unauthenticated
+        );
+        verify_active_leaf(dir.path(), b"new leaf").unwrap();
+        std::fs::remove_file(pin).unwrap();
+        assert_eq!(
+            verify_active_leaf(dir.path(), b"new leaf")
+                .unwrap_err()
+                .code(),
+            tonic::Code::Unauthenticated
+        );
+    }
 }

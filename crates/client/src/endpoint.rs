@@ -36,11 +36,37 @@ pub struct EndpointConfig {
     pub tls: Option<TlsConfig>,
 }
 
+/// Returns the trust directory for a configured runtime peer.
+///
+/// # Errors
+/// Rejects a runtime slot name that has been removed from the configured pool.
+pub fn pinned_peer_dir(name: Option<&str>) -> anyhow::Result<Option<PathBuf>> {
+    match (name, std::env::var("GIVC_PINNED_PEERS")) {
+        (Some(name), Ok(peers)) => runtime_peer_dir(name, &peers),
+        _ => Ok(None),
+    }
+}
+
+fn runtime_peer_dir(name: &str, peers: &str) -> anyhow::Result<Option<PathBuf>> {
+    let slot = name
+        .strip_prefix("rtapp-")
+        .and_then(|v| v.strip_suffix("-vm"));
+    if !slot.is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit())) {
+        return Ok(None);
+    }
+    anyhow::ensure!(
+        peers.split_whitespace().any(|peer| peer == name),
+        "Runtime slot {name} has been retired"
+    );
+    Ok(Some(PathBuf::from("/run/ghaf-runtime-trust").join(name)))
+}
+
 impl TlsConfig {
     /// # Errors
     /// Fails if unable to read TLS certs/keys
     pub fn client_config(&self) -> anyhow::Result<ClientTlsConfig> {
-        let pem = std::fs::read(&self.ca_cert_file_path)?;
+        let anchor = pinned_peer_dir(self.tls_name.as_deref())?.map(|dir| dir.join("issuer.pem"));
+        let pem = std::fs::read(anchor.as_ref().unwrap_or(&self.ca_cert_file_path))?;
         let ca = Certificate::from_pem(pem);
 
         let client_cert = std::fs::read(&self.cert_file_path)?;
@@ -131,5 +157,17 @@ impl EndpointConfig {
             }
         };
         Ok(channel)
+    }
+}
+
+#[cfg(test)]
+mod runtime_peer_tests {
+    use super::*;
+    #[test]
+    fn retired_slots_never_fall_back_to_the_static_ca() {
+        let peers = "rtapp-1-vm";
+        assert!(runtime_peer_dir("rtapp-2-vm", peers).is_err());
+        assert!(runtime_peer_dir("rtapp-1-vm", peers).unwrap().is_some());
+        assert!(runtime_peer_dir("admin-vm", peers).unwrap().is_none());
     }
 }
