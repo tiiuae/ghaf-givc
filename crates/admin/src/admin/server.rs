@@ -35,7 +35,7 @@ use crate::pb::{
 };
 use crate::systemd_api::client::SystemDClient;
 use crate::types::{ServiceType, UnitType, VmType};
-use crate::utils::naming::VmName;
+use crate::utils::naming::{VmName, parse_agent_name, parse_vm_name};
 use crate::utils::tonic::{Stream, escalate};
 
 pub use pb::admin_service_server::AdminServiceServer;
@@ -559,15 +559,11 @@ fn registration_action(
         return RegistrationAction::Reject;
     };
     let is_slot = |name: &str| slots.split_whitespace().any(|slot| slot == name);
-    let agent = VmName::Vm(peer).agent_service();
-    let vm = VmName::Vm(peer).vm_service();
-    let reserved_agent = slots
-        .split_whitespace()
-        .any(|slot| VmName::Vm(slot).agent_service() == req.name);
-    let reserved_vm = slots
-        .split_whitespace()
-        .any(|slot| VmName::Vm(slot).vm_service() == req.name);
-    if !is_slot(peer) && !reserved_agent && !reserved_vm && !is_slot(&endpoint.name) {
+    let peer_is_slot = is_slot(peer);
+    let agent_owner = parse_agent_name(&req.name);
+    let reserved_agent = agent_owner.is_some_and(is_slot);
+    let reserved_vm = parse_vm_name(&req.name).is_some_and(is_slot);
+    if !peer_is_slot && !reserved_vm && !reserved_agent && !is_slot(&endpoint.name) {
         return RegistrationAction::Publish;
     }
     let valid_endpoint = endpoint.name == peer
@@ -587,19 +583,17 @@ fn registration_action(
     if kind.vm != VmType::AppVM {
         return RegistrationAction::Reject;
     }
+    let own_agent = agent_owner == Some(peer) && parse_vm_name(&req.parent) == Some(peer);
+    let agent_parent = parse_agent_name(&req.parent) == Some(peer);
     match kind.service {
-        ServiceType::Mgr if is_slot(peer) && req.name == agent && req.parent == vm => {
-            RegistrationAction::Publish
-        }
-        ServiceType::VM if peer == host && reserved_vm && req.parent == agent => {
+        ServiceType::Mgr if peer_is_slot && own_agent => RegistrationAction::Publish,
+        ServiceType::VM if peer == host && reserved_vm && agent_parent => {
             RegistrationAction::Publish
         }
         // The poweroff unit is addressed through its VM's agent. Its unqualified
         // name is shared by all guests and must not overwrite a global entry.
         ServiceType::Svc
-            if is_slot(peer)
-                && req.name == "ghaf-crosvm-poweroff.service"
-                && req.parent == agent =>
+            if peer_is_slot && req.name == "ghaf-crosvm-poweroff.service" && agent_parent =>
         {
             RegistrationAction::GuestLocal
         }
@@ -1270,6 +1264,13 @@ mod tests {
         req.state.as_mut().unwrap().name = req.name.clone();
         assert_eq!(check(&req, host), RegistrationAction::Publish);
         assert_eq!(check(&req, slot), RegistrationAction::Reject);
+
+        req.transport.as_mut().unwrap().name = "business-vm".into();
+        for reserved in [agent, VmName::Vm(slot).vm_service()] {
+            req.name = reserved;
+            req.state.as_mut().unwrap().name = req.name.clone();
+            assert_eq!(check(&req, "business-vm"), RegistrationAction::Reject);
+        }
     }
 
     #[test]
