@@ -14,7 +14,7 @@ cedar-policy.workspace = true
 evdev = { version = "0.13.2", features = ["tokio", "stream-trait"] }
 http-body-util.workspace = true
 givc-client = { path = "../client" }
-givc-common = { path = "../common" }
+givc-common = { path = "../common", features = ["listener"] }
 libc = "0.2.177"
 nix = { version = "0.31.3", features = ["fs", "ioctl", "signal", "user"] }
 procfs = "0.18.0"

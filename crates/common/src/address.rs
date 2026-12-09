@@ -3,6 +3,7 @@
 
 use anyhow::{Context, bail};
 use std::net::{IpAddr, SocketAddr};
+#[cfg(feature = "listener")]
 use tokio_listener::ListenerAddress;
 use tokio_vsock::VsockAddr;
 
@@ -53,6 +54,7 @@ impl EndpointAddress {
     }
 }
 
+#[cfg(feature = "listener")]
 impl TryInto<ListenerAddress> for EndpointAddress {
     type Error = anyhow::Error;
     fn try_into(self) -> anyhow::Result<ListenerAddress> {
@@ -76,8 +78,10 @@ impl TryInto<ListenerAddress> for EndpointAddress {
 #[cfg(test)]
 mod tests {
     use super::EndpointAddress;
+    #[cfg(feature = "listener")]
     use tokio_listener::ListenerAddress;
 
+    #[cfg(feature = "listener")]
     #[test]
     fn parses_tcp_transport_and_preserves_hostnames() {
         let endpoint = EndpointAddress::from_protocol("tcp", "192.0.2.20", "9014").unwrap();
@@ -103,6 +107,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "listener")]
     #[test]
     fn parses_unix_transport_without_port() {
         let endpoint = EndpointAddress::from_protocol("unix", "/run/givc/event.sock", "").unwrap();
@@ -117,6 +122,7 @@ mod tests {
         ));
     }
 
+    #[cfg(feature = "listener")]
     #[test]
     fn parses_abstract_transport_without_port() {
         let endpoint = EndpointAddress::from_protocol("abstract", "givc-event", "").unwrap();
@@ -128,6 +134,7 @@ mod tests {
         ));
     }
 
+    #[cfg(feature = "listener")]
     #[test]
     fn parses_vsock_transport() {
         let endpoint = EndpointAddress::from_protocol("vsock", "3", "9014").unwrap();
