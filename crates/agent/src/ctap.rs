@@ -74,21 +74,25 @@ impl pb::ctap::ctap_server::Ctap for CtapService {
 mod tests {
     use super::*;
 
-    struct TestHelper(tempfile::TempPath);
+    struct TestHelper {
+        _dir: tempfile::TempDir,
+        path: std::path::PathBuf,
+    }
 
     impl TestHelper {
         fn new(script: &str) -> Self {
             use std::os::unix::fs::PermissionsExt;
 
-            let mut file = tempfile::NamedTempFile::new().expect("create helper file");
-            std::io::Write::write_all(&mut file, script.as_bytes()).expect("write helper script");
-            std::fs::set_permissions(file.path(), std::fs::Permissions::from_mode(0o700))
+            let dir = tempfile::tempdir().expect("create helper directory");
+            let path = dir.path().join("helper");
+            std::fs::write(&path, script).expect("write helper script");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
                 .expect("make helper executable");
-            Self(file.into_temp_path())
+            Self { _dir: dir, path }
         }
 
         fn path(&self) -> &std::path::Path {
-            self.0.as_ref()
+            &self.path
         }
     }
 
