@@ -3,7 +3,7 @@
 
 #![allow(clippy::similar_names)]
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{collections::HashSet, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use async_stream::try_stream;
@@ -13,7 +13,7 @@ use tokio::sync::Mutex;
 use tonic::{Code, Response, Status};
 use tracing::{debug, error, info, trace};
 
-use givc_client::endpoint::{EndpointConfig, TlsConfig};
+use givc_client::endpoint::{EndpointConfig, TlsConfig, pinned_peers};
 use givc_common::query::QueryResult;
 use givc_policyadmin::policy::run_policy_admin;
 use givc_policyadmin::policy_manager::{PolicyManager, Update, UpdateReceiver};
@@ -61,6 +61,7 @@ struct AdminServiceImpl {
     locale_assigns: Mutex<Vec<pb::locale::LocaleAssignment>>,
     timezone: Mutex<String>,
     policy_manager: Option<Arc<PolicyManager>>,
+    runtime_registration: Option<(&'static HashSet<String>, String)>,
 }
 
 #[derive(Clone)]
@@ -89,7 +90,7 @@ impl AdminService {
      * Create new `AdminService` instance
      *
      * # Errors
-     * Fails if policy setup fails.
+     * Fails if policy setup fails or the runtime slot pool has no configured host.
      */
     pub fn new(
         use_tls: Option<TlsConfig>,
@@ -107,7 +108,7 @@ impl AdminService {
             None
         }
         .unzip();
-        let inner = Arc::new(AdminServiceImpl::new(use_tls, manager));
+        let inner = Arc::new(AdminServiceImpl::new(use_tls, manager)?);
         if monitoring {
             let clone = inner.clone();
             tokio::task::spawn(async move {
@@ -137,8 +138,14 @@ impl AdminService {
 }
 
 impl AdminServiceImpl {
-    #[must_use]
-    fn new(use_tls: Option<TlsConfig>, policy_manager: Option<Arc<PolicyManager>>) -> Self {
+    fn new(use_tls: Option<TlsConfig>, policy_manager: Option<Arc<PolicyManager>>) -> Result<Self> {
+        let runtime_registration = if let Some(slots) = pinned_peers() {
+            let host = std::env::var("GIVC_RUNTIME_HOST")
+                .context("GIVC_RUNTIME_HOST required when GIVC_PINNED_PEERS is set")?;
+            Some((slots, host))
+        } else {
+            None
+        };
         let timezone = std::fs::read_to_string(TIMEZONE_CONF)
             .ok()
             .and_then(|l| l.lines().next().map(ToOwned::to_owned))
@@ -158,14 +165,15 @@ impl AdminServiceImpl {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        Self {
+        Ok(Self {
             registry: Registry::new(),
             state: State::Init,
             tls_config: use_tls,
             timezone: Mutex::new(timezone),
             locale_assigns: Mutex::new(locale_assigns),
             policy_manager,
-        }
+            runtime_registration,
+        })
     }
 
     fn setup_policy_admin(
@@ -551,14 +559,14 @@ enum RegistrationAction {
 fn registration_action(
     req: &RegistryRequest,
     peer: &str,
-    slots: &str,
+    slots: &HashSet<String>,
     host: &str,
     has_address: impl Fn(&std::net::IpAddr) -> bool,
 ) -> RegistrationAction {
     let Some(endpoint) = &req.transport else {
         return RegistrationAction::Reject;
     };
-    let is_slot = |name: &str| slots.split_whitespace().any(|slot| slot == name);
+    let is_slot = |name: &str| slots.contains(name);
     let peer_is_slot = is_slot(peer);
     let agent_owner = parse_agent_name(&req.name);
     let reserved_agent = agent_owner.is_some_and(is_slot);
@@ -607,7 +615,7 @@ impl pb::admin_service_server::AdminService for AdminService {
         &self,
         request: tonic::Request<RegistryRequest>,
     ) -> std::result::Result<tonic::Response<pb::RegistryResponse>, tonic::Status> {
-        if let Ok(slots) = std::env::var("GIVC_PINNED_PEERS") {
+        if let Some((slots, host)) = &self.inner.runtime_registration {
             let security = request
                 .extensions()
                 .get::<crate::utils::x509::SecurityInfo>()
@@ -615,9 +623,7 @@ impl pb::admin_service_server::AdminService for AdminService {
             let peer = security
                 .hostname()
                 .ok_or_else(|| Status::unauthenticated("Missing peer name"))?;
-            let host = std::env::var("GIVC_RUNTIME_HOST")
-                .map_err(|_| Status::failed_precondition("Missing GIVC host identity"))?;
-            match registration_action(request.get_ref(), peer, &slots, &host, |ip| {
+            match registration_action(request.get_ref(), peer, slots, host, |ip| {
                 security.check_address(ip)
             }) {
                 RegistrationAction::Reject => {
@@ -1220,7 +1226,7 @@ mod tests {
         let slot = "rtapp-1-vm";
         let other = "rtapp-2-vm";
         let host = "ghaf-host";
-        let peers = "rtapp-1-vm rtapp-2-vm";
+        let peers = HashSet::from([slot.to_owned(), other.to_owned()]);
         let addr = "192.168.100.103";
         let agent = VmName::Vm(slot).agent_service();
         let vm = VmName::Vm(slot).vm_service();
@@ -1240,7 +1246,7 @@ mod tests {
             }),
         };
         let check = |req: &RegistryRequest, peer| {
-            registration_action(req, peer, peers, host, |ip| ip.to_string() == addr)
+            registration_action(req, peer, &peers, host, |ip| ip.to_string() == addr)
         };
         assert_eq!(check(&req, slot), RegistrationAction::Publish);
         assert_eq!(check(&req, other), RegistrationAction::Reject);
