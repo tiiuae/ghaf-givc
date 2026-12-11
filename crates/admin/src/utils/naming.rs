@@ -35,6 +35,11 @@ pub fn parse_vm_name(name: &str) -> Option<&str> {
     name.strip_prefix("microvm@")?.strip_suffix(".service")
 }
 
+#[must_use]
+pub(crate) fn parse_agent_name(name: &str) -> Option<&str> {
+    name.strip_prefix("givc-")?.strip_suffix(".service")
+}
+
 /// From `agent` code, ported for future
 /// # Errors
 /// Return `Err()` if parsing fails

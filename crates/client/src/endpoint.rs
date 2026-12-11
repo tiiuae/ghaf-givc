@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2025-2026 TII (SSRC) and the Ghaf contributors
 // SPDX-License-Identifier: Apache-2.0
 
+use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -36,11 +37,48 @@ pub struct EndpointConfig {
     pub tls: Option<TlsConfig>,
 }
 
+/// The runtime slots configured for this process. An unset pool disables pinning.
+#[must_use]
+pub fn pinned_peers() -> Option<&'static HashSet<String>> {
+    static PEERS: LazyLock<Option<HashSet<String>>> = LazyLock::new(|| {
+        std::env::var("GIVC_PINNED_PEERS")
+            .ok()
+            .map(|peers| peers.split_whitespace().map(str::to_owned).collect())
+    });
+    PEERS.as_ref()
+}
+
+/// Returns the trust directory for a configured runtime peer.
+///
+/// # Errors
+/// Rejects a runtime slot name that has been removed from the configured pool.
+pub fn pinned_peer_dir(name: Option<&str>) -> anyhow::Result<Option<PathBuf>> {
+    runtime_peer_dir(name, pinned_peers())
+}
+
+fn runtime_peer_dir(
+    name: Option<&str>,
+    peers: Option<&HashSet<String>>,
+) -> anyhow::Result<Option<PathBuf>> {
+    let (Some(name), Some(peers)) = (name, peers) else {
+        return Ok(None);
+    };
+    let slot = name
+        .strip_prefix("rtapp-")
+        .and_then(|v| v.strip_suffix("-vm"));
+    if !slot.is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit())) {
+        return Ok(None);
+    }
+    anyhow::ensure!(peers.contains(name), "Runtime slot {name} has been retired");
+    Ok(Some(PathBuf::from("/run/ghaf-runtime-trust").join(name)))
+}
+
 impl TlsConfig {
     /// # Errors
     /// Fails if unable to read TLS certs/keys
     pub fn client_config(&self) -> anyhow::Result<ClientTlsConfig> {
-        let pem = std::fs::read(&self.ca_cert_file_path)?;
+        let anchor = pinned_peer_dir(self.tls_name.as_deref())?.map(|dir| dir.join("issuer.pem"));
+        let pem = std::fs::read(anchor.as_ref().unwrap_or(&self.ca_cert_file_path))?;
         let ca = Certificate::from_pem(pem);
 
         let client_cert = std::fs::read(&self.cert_file_path)?;
@@ -131,5 +169,29 @@ impl EndpointConfig {
             }
         };
         Ok(channel)
+    }
+}
+
+#[cfg(test)]
+mod runtime_peer_tests {
+    use super::*;
+    #[test]
+    fn retired_slots_never_fall_back_to_the_static_ca() {
+        let configured = HashSet::from(["rtapp-1-vm".to_owned()]);
+        let peers = Some(&configured);
+        assert!(runtime_peer_dir(Some("rtapp-2-vm"), peers).is_err());
+        assert!(
+            runtime_peer_dir(Some("rtapp-1-vm"), peers)
+                .unwrap()
+                .is_some()
+        );
+        assert!(runtime_peer_dir(Some("admin-vm"), peers).unwrap().is_none());
+    }
+
+    #[test]
+    fn an_empty_pool_retires_slots_while_an_unset_pool_disables_pinning() {
+        let name = Some("rtapp-1-vm");
+        assert!(runtime_peer_dir(name, Some(&HashSet::new())).is_err());
+        assert!(runtime_peer_dir(name, None).unwrap().is_none());
     }
 }

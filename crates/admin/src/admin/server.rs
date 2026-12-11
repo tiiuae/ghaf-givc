@@ -3,7 +3,7 @@
 
 #![allow(clippy::similar_names)]
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{collections::HashSet, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use async_stream::try_stream;
@@ -13,7 +13,7 @@ use tokio::sync::Mutex;
 use tonic::{Code, Response, Status};
 use tracing::{debug, error, info, trace};
 
-use givc_client::endpoint::{EndpointConfig, TlsConfig};
+use givc_client::endpoint::{EndpointConfig, TlsConfig, pinned_peers};
 use givc_common::query::QueryResult;
 use givc_policyadmin::policy::run_policy_admin;
 use givc_policyadmin::policy_manager::{PolicyManager, Update, UpdateReceiver};
@@ -34,8 +34,8 @@ use crate::pb::{
     },
 };
 use crate::systemd_api::client::SystemDClient;
-use crate::types::{ServiceType, UnitType, VmType};
-use crate::utils::naming::VmName;
+use crate::types::{ServiceType, UnitStatus, UnitType, VmType};
+use crate::utils::naming::{VmName, parse_agent_name, parse_vm_name};
 use crate::utils::tonic::{Stream, escalate};
 
 pub use pb::admin_service_server::AdminServiceServer;
@@ -61,6 +61,7 @@ struct AdminServiceImpl {
     locale_assigns: Mutex<Vec<pb::locale::LocaleAssignment>>,
     timezone: Mutex<String>,
     policy_manager: Option<Arc<PolicyManager>>,
+    runtime_registration: Option<(&'static HashSet<String>, String)>,
 }
 
 #[derive(Clone)]
@@ -89,7 +90,7 @@ impl AdminService {
      * Create new `AdminService` instance
      *
      * # Errors
-     * Fails if policy setup fails.
+     * Fails if policy setup fails or the runtime slot pool has no configured host.
      */
     pub fn new(
         use_tls: Option<TlsConfig>,
@@ -107,7 +108,7 @@ impl AdminService {
             None
         }
         .unzip();
-        let inner = Arc::new(AdminServiceImpl::new(use_tls, manager));
+        let inner = Arc::new(AdminServiceImpl::new(use_tls, manager)?);
         if monitoring {
             let clone = inner.clone();
             tokio::task::spawn(async move {
@@ -137,8 +138,14 @@ impl AdminService {
 }
 
 impl AdminServiceImpl {
-    #[must_use]
-    fn new(use_tls: Option<TlsConfig>, policy_manager: Option<Arc<PolicyManager>>) -> Self {
+    fn new(use_tls: Option<TlsConfig>, policy_manager: Option<Arc<PolicyManager>>) -> Result<Self> {
+        let runtime_registration = if let Some(slots) = pinned_peers() {
+            let host = std::env::var("GIVC_RUNTIME_HOST")
+                .context("GIVC_RUNTIME_HOST required when GIVC_PINNED_PEERS is set")?;
+            Some((slots, host))
+        } else {
+            None
+        };
         let timezone = std::fs::read_to_string(TIMEZONE_CONF)
             .ok()
             .and_then(|l| l.lines().next().map(ToOwned::to_owned))
@@ -158,14 +165,15 @@ impl AdminServiceImpl {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        Self {
+        Ok(Self {
             registry: Registry::new(),
             state: State::Init,
             tls_config: use_tls,
             timezone: Mutex::new(timezone),
             locale_assigns: Mutex::new(locale_assigns),
             policy_manager,
-        }
+            runtime_registration,
+        })
     }
 
     fn setup_policy_admin(
@@ -419,7 +427,11 @@ impl AdminServiceImpl {
                 if invalid {
                     error!("Status of {} is invalid: {status:?}", entry.name);
                 }
-                let inactive = status.active_state != "active";
+                let inactive = unexpected_inactivity(
+                    &entry,
+                    &status,
+                    self.runtime_registration.as_ref().map(|(slots, _)| *slots),
+                );
                 // Difference from "go" algorithm -- save new status before recovering attempt
                 if inactive {
                     error!(
@@ -541,12 +553,111 @@ fn app_success() -> anyhow::Result<ApplicationResponse> {
     Ok(res)
 }
 
+fn unexpected_inactivity(
+    entry: &RegistryEntry,
+    status: &UnitStatus,
+    runtime_slots: Option<&HashSet<String>>,
+) -> bool {
+    if status.active_state == "active" {
+        return false;
+    }
+    // The host keeps on-demand VM units loaded even when their slots are empty.
+    let idle_slot = entry.r#type.vm == VmType::AppVM
+        && entry.r#type.service == ServiceType::VM
+        && status.load_state == "loaded"
+        && status.is_exitted()
+        && runtime_slots.is_some_and(|slots| entry.vm_name().is_some_and(|vm| slots.contains(vm)));
+    !idle_slot
+}
+
+#[derive(Debug, PartialEq)]
+enum RegistrationAction {
+    Publish,
+    GuestLocal,
+    Reject,
+}
+
+fn registration_action(
+    req: &RegistryRequest,
+    peer: &str,
+    slots: &HashSet<String>,
+    host: &str,
+    has_address: impl Fn(&std::net::IpAddr) -> bool,
+) -> RegistrationAction {
+    let Some(endpoint) = &req.transport else {
+        return RegistrationAction::Reject;
+    };
+    let is_slot = |name: &str| slots.contains(name);
+    let peer_is_slot = is_slot(peer);
+    let agent_owner = parse_agent_name(&req.name);
+    let reserved_agent = agent_owner.is_some_and(is_slot);
+    let reserved_vm = parse_vm_name(&req.name).is_some_and(is_slot);
+    if !peer_is_slot && !reserved_vm && !reserved_agent && !is_slot(&endpoint.name) {
+        return RegistrationAction::Publish;
+    }
+    let valid_endpoint = endpoint.name == peer
+        && endpoint.protocol == "tcp"
+        && endpoint.port == "9000"
+        && endpoint.address.parse().is_ok_and(|ip| has_address(&ip))
+        && req
+            .state
+            .as_ref()
+            .is_some_and(|state| state.name == req.name);
+    if !valid_endpoint {
+        return RegistrationAction::Reject;
+    }
+    let Ok(kind) = UnitType::try_from(req.r#type) else {
+        return RegistrationAction::Reject;
+    };
+    if kind.vm != VmType::AppVM {
+        return RegistrationAction::Reject;
+    }
+    let own_agent = agent_owner == Some(peer) && parse_vm_name(&req.parent) == Some(peer);
+    let agent_parent = parse_agent_name(&req.parent) == Some(peer);
+    match kind.service {
+        ServiceType::Mgr if peer_is_slot && own_agent => RegistrationAction::Publish,
+        ServiceType::VM if peer == host && reserved_vm && agent_parent => {
+            RegistrationAction::Publish
+        }
+        // The poweroff unit is addressed through its VM's agent. Its unqualified
+        // name is shared by all guests and must not overwrite a global entry.
+        ServiceType::Svc
+            if peer_is_slot && req.name == "ghaf-crosvm-poweroff.service" && agent_parent =>
+        {
+            RegistrationAction::GuestLocal
+        }
+        _ => RegistrationAction::Reject,
+    }
+}
+
 #[tonic::async_trait]
 impl pb::admin_service_server::AdminService for AdminService {
     async fn register_service(
         &self,
         request: tonic::Request<RegistryRequest>,
     ) -> std::result::Result<tonic::Response<pb::RegistryResponse>, tonic::Status> {
+        if let Some((slots, host)) = &self.inner.runtime_registration {
+            let security = request
+                .extensions()
+                .get::<crate::utils::x509::SecurityInfo>()
+                .ok_or_else(|| Status::unauthenticated("Missing peer identity"))?;
+            let peer = security
+                .hostname()
+                .ok_or_else(|| Status::unauthenticated("Missing peer name"))?;
+            match registration_action(request.get_ref(), peer, slots, host, |ip| {
+                security.check_address(ip)
+            }) {
+                RegistrationAction::Reject => {
+                    return Err(Status::permission_denied(
+                        "Registration does not belong to this peer",
+                    ));
+                }
+                RegistrationAction::GuestLocal => {
+                    return Ok(Response::new(RegistryResponse { error: None }));
+                }
+                RegistrationAction::Publish => {}
+            }
+        }
         let req = request.into_inner();
 
         info!("Registering service {:?}", req);
@@ -1130,6 +1241,89 @@ impl pb::admin_service_server::AdminService for AdminService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monitor_accepts_a_stopped_runtime_vm_but_still_detects_faults() {
+        let slots = HashSet::from(["rtapp-17-vm".to_owned()]);
+        let mut entry = RegistryEntry::dummy(VmName::Vm("rtapp-17-vm").vm_service());
+        entry.r#type.service = ServiceType::VM;
+        let mut status = entry.status.clone();
+        status.active_state = "inactive".into();
+        status.sub_state = "dead".into();
+        assert!(!unexpected_inactivity(&entry, &status, Some(&slots)));
+        assert!(unexpected_inactivity(&entry, &status, None));
+
+        status.active_state = "failed".into();
+        assert!(unexpected_inactivity(&entry, &status, Some(&slots)));
+        status.active_state = "inactive".into();
+        status.load_state = "not-found".into();
+        assert!(unexpected_inactivity(&entry, &status, Some(&slots)));
+        status.load_state = "loaded".into();
+
+        entry.name = VmName::Vm("rtapp-18-vm").vm_service();
+        assert!(unexpected_inactivity(&entry, &status, Some(&slots)));
+        entry.name = VmName::Vm("rtapp-17-vm").agent_service();
+        entry.r#type.service = ServiceType::Mgr;
+        assert!(unexpected_inactivity(&entry, &status, Some(&slots)));
+    }
+
+    #[test]
+    fn runtime_registration_is_scoped_to_the_authenticated_slot() {
+        let slot = "rtapp-1-vm";
+        let other = "rtapp-2-vm";
+        let host = "ghaf-host";
+        let peers = HashSet::from([slot.to_owned(), other.to_owned()]);
+        let addr = "192.168.100.103";
+        let agent = VmName::Vm(slot).agent_service();
+        let vm = VmName::Vm(slot).vm_service();
+        let mut req = RegistryRequest {
+            name: agent.clone(),
+            parent: vm.clone(),
+            r#type: 12,
+            state: Some(pb::systemd::UnitStatus {
+                name: agent.clone(),
+                ..Default::default()
+            }),
+            transport: Some(pb::TransportConfig {
+                name: slot.into(),
+                address: addr.into(),
+                protocol: "tcp".into(),
+                port: "9000".into(),
+            }),
+        };
+        let check = |req: &RegistryRequest, peer| {
+            registration_action(req, peer, &peers, host, |ip| ip.to_string() == addr)
+        };
+        assert_eq!(check(&req, slot), RegistrationAction::Publish);
+        assert_eq!(check(&req, other), RegistrationAction::Reject);
+        assert_eq!(check(&req, host), RegistrationAction::Reject);
+        req.transport.as_mut().unwrap().address = "192.168.100.104".into();
+        assert_eq!(check(&req, slot), RegistrationAction::Reject);
+        req.transport.as_mut().unwrap().address = addr.into();
+        req.parent = agent.clone();
+        req.name = "ghaf-crosvm-poweroff.service".into();
+        req.state.as_mut().unwrap().name = req.name.clone();
+        req.r#type = 13;
+        assert_eq!(check(&req, slot), RegistrationAction::GuestLocal);
+        req.name = vm;
+        req.state.as_mut().unwrap().name = req.name.clone();
+        req.parent = VmName::Vm(host).agent_service();
+        req.transport.as_mut().unwrap().name = host.into();
+        req.r#type = 11;
+        assert_eq!(check(&req, host), RegistrationAction::Publish);
+        assert_eq!(check(&req, other), RegistrationAction::Reject);
+        req.name = VmName::Vm("business-vm").vm_service();
+        req.state.as_mut().unwrap().name = req.name.clone();
+        assert_eq!(check(&req, host), RegistrationAction::Publish);
+        assert_eq!(check(&req, slot), RegistrationAction::Reject);
+
+        req.transport.as_mut().unwrap().name = "business-vm".into();
+        for reserved in [agent, VmName::Vm(slot).vm_service()] {
+            req.name = reserved;
+            req.state.as_mut().unwrap().name = req.name.clone();
+            assert_eq!(check(&req, "business-vm"), RegistrationAction::Reject);
+        }
+    }
 
     #[test]
     fn test_locale_validator() -> anyhow::Result<()> {

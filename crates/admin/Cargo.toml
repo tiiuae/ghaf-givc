@@ -47,3 +47,6 @@ givc-policyadmin = { path = "../policyadmin" }
 givc-common = { path = "../common" }
 givc-client = { path = "../client" }
 ota-update = { path = "../ota-update" }
+
+[dev-dependencies]
+tempfile = "3"
