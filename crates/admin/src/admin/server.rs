@@ -13,7 +13,8 @@ use tokio::sync::Mutex;
 use tonic::{Code, Response, Status};
 use tracing::{debug, error, info, trace};
 
-use givc_client::endpoint::{EndpointConfig, TlsConfig, pinned_peers};
+use crate::utils::auth::{pinned_peer_dir, pinned_peers};
+use givc_client::endpoint::{EndpointConfig, TlsConfig};
 use givc_common::query::QueryResult;
 use givc_policyadmin::policy::run_policy_admin;
 use givc_policyadmin::policy_manager::{PolicyManager, Update, UpdateReceiver};
@@ -209,14 +210,14 @@ impl AdminServiceImpl {
             Placement::Endpoint { endpoint, .. } => endpoint.clone(), // FIXME: avoid clone!
             Placement::Host => bail!("endpoint() called for Host"), // impossible, FIXME: should never happens atm
         };
-        let tls_name = transport.tls_name.clone();
-        Ok(EndpointConfig {
-            transport,
-            tls: self.tls_config.clone().map(|mut tls| {
-                tls.tls_name = Some(tls_name);
-                tls
-            }),
-        })
+        let mut tls = self.tls_config.clone();
+        if let Some(config) = &mut tls {
+            if let Some(dir) = pinned_peer_dir(Some(&transport.tls_name))? {
+                config.ca_cert_file_path = dir.join("issuer.pem");
+            }
+            config.tls_name = Some(transport.tls_name.clone());
+        }
+        Ok(EndpointConfig { transport, tls })
     }
 
     fn agent_endpoint(&self, name: &str) -> anyhow::Result<EndpointConfig> {

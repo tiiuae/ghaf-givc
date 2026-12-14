@@ -1,6 +1,10 @@
 // SPDX-FileCopyrightText: 2025-2026 TII (SSRC) and the Ghaf contributors
 // SPDX-License-Identifier: Apache-2.0
 
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::LazyLock;
+
 use super::x509::SecurityInfo;
 use tonic::transport::server::{Connected, TlsConnectInfo};
 use tonic::{Request, Status};
@@ -12,6 +16,42 @@ type ListenerConnectInfo = <tokio_listener::Connection as Connected>::ConnectInf
 use http::Request as HttpRequest;
 use tonic::body::Body;
 use tonic_middleware::RequestInterceptor;
+
+/// The runtime slots configured for this process. An unset pool disables pinning.
+#[must_use]
+pub(crate) fn pinned_peers() -> Option<&'static HashSet<String>> {
+    static PEERS: LazyLock<Option<HashSet<String>>> = LazyLock::new(|| {
+        std::env::var("GIVC_PINNED_PEERS")
+            .ok()
+            .map(|peers| peers.split_whitespace().map(str::to_owned).collect())
+    });
+    PEERS.as_ref()
+}
+
+/// Returns the trust directory for a configured runtime peer.
+///
+/// # Errors
+/// Rejects a runtime slot name that has been removed from the configured pool.
+pub(crate) fn pinned_peer_dir(name: Option<&str>) -> anyhow::Result<Option<PathBuf>> {
+    runtime_peer_dir(name, pinned_peers())
+}
+
+fn runtime_peer_dir(
+    name: Option<&str>,
+    peers: Option<&HashSet<String>>,
+) -> anyhow::Result<Option<PathBuf>> {
+    let (Some(name), Some(peers)) = (name, peers) else {
+        return Ok(None);
+    };
+    let slot = name
+        .strip_prefix("rtapp-")
+        .and_then(|v| v.strip_suffix("-vm"));
+    if !slot.is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit())) {
+        return Ok(None);
+    }
+    anyhow::ensure!(peers.contains(name), "Runtime slot {name} has been retired");
+    Ok(Some(PathBuf::from("/run/ghaf-runtime-trust").join(name)))
+}
 
 /// Extract `SecurityInfo` from the peer certificate in the request.
 fn security_info_from_request<T>(req: &HttpRequest<T>) -> Result<SecurityInfo, Status> {
@@ -25,7 +65,7 @@ fn security_info_from_request<T>(req: &HttpRequest<T>) -> Result<SecurityInfo, S
         .ok_or_else(|| Status::unauthenticated("Empty peer chain"))?;
     let info = SecurityInfo::try_from(leaf.as_ref())
         .map_err(|_| Status::unauthenticated("Can't parse peer certificate"))?;
-    if let Some(dir) = givc_client::endpoint::pinned_peer_dir(info.hostname())
+    if let Some(dir) = pinned_peer_dir(info.hostname())
         .map_err(|_| Status::unauthenticated("Runtime slot is no longer configured"))?
     {
         verify_active_leaf(&dir, leaf.as_ref())?;
@@ -139,5 +179,29 @@ mod tests {
                 .code(),
             tonic::Code::Unauthenticated
         );
+    }
+}
+
+#[cfg(test)]
+mod runtime_peer_tests {
+    use super::*;
+    #[test]
+    fn retired_slots_never_fall_back_to_the_static_ca() {
+        let configured = HashSet::from(["rtapp-1-vm".to_owned()]);
+        let peers = Some(&configured);
+        assert!(runtime_peer_dir(Some("rtapp-2-vm"), peers).is_err());
+        assert!(
+            runtime_peer_dir(Some("rtapp-1-vm"), peers)
+                .unwrap()
+                .is_some()
+        );
+        assert!(runtime_peer_dir(Some("admin-vm"), peers).unwrap().is_none());
+    }
+
+    #[test]
+    fn an_empty_pool_retires_slots_while_an_unset_pool_disables_pinning() {
+        let name = Some("rtapp-1-vm");
+        assert!(runtime_peer_dir(name, Some(&HashSet::new())).is_err());
+        assert!(runtime_peer_dir(name, None).unwrap().is_none());
     }
 }
