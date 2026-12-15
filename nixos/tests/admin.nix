@@ -44,14 +44,10 @@
               host = nodes.hostvm.givc.host.network.agent.transport;
               cli = "${self'.packages.givc-admin.cli}/bin/givc-cli";
               expected = "givc-ghaf-host.service"; # Name which we _expect_ to see registered in admin server's registry
+              cliCerts = "--cacert /etc/givc/ca-cert.pem --cert /etc/givc/cert.pem --key /etc/givc/key.pem";
               cliArgs =
                 "--name ${admin.name} --addr ${admin.addr} --port ${admin.port} "
-                + "${
-                  if tls then
-                    "--cacert /etc/givc/ca-cert.pem --cert /etc/givc/cert.pem --key /etc/givc/key.pem"
-                  else
-                    "--notls"
-                }";
+                + (if tls then cliCerts else "--notls");
               grpcurl = "grpcurl -cacert /etc/givc/ca-cert.pem -cert /etc/givc/cert.pem -key /etc/givc/key.pem";
               userSocket =
                 lib.strings.replaceStrings [ "%U" ] [ "1000" ]
