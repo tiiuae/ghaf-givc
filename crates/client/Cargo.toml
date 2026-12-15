@@ -10,6 +10,9 @@ version = "0.0.1"
 anyhow.workspace = true
 async-channel.workspace = true
 hyper-util = "0.1"
+rustls = { version = "0.23", default-features = false, features = [
+  "prefer-post-quantum",
+] }
 tokio-stream.workspace = true
 tokio = { workspace = true, features = [
   "rt-multi-thread",
