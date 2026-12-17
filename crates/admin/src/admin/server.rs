@@ -399,6 +399,10 @@ impl AdminServiceImpl {
                 }
                 Ok(()) // FIXME: should use `?` from line above, why it didn't work?
             }
+            (_, ServiceType::VM) => {
+                info!("VM unit {} is not active", entry.name);
+                Ok(())
+            }
             (x, y) => {
                 error!("Don't known how to handle_error for VM type: {x:?}:{y:?}");
                 Ok(())

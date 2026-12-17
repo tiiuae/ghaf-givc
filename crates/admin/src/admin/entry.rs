@@ -111,10 +111,10 @@ impl TryFrom<pb::RegistryRequest> for RegistryEntry {
             .transport
             .context("endpoint missing")
             .and_then(EndpointEntry::try_from)?;
-        // Units an agent exposes via `capabilities.services` are not watched, as
-        // there is nothing to recover: they are started on request and may be
-        // one-shot. Matches sysvm, whose SysVM/Svc units were never watched.
-        let watch = (ty.service == ServiceType::Mgr)
+        // All VM units are watched. Units an agent exposes via
+        // `capabilities.services` are not: they are started on request and may
+        // be one-shot.
+        let watch = matches!(ty.service, ServiceType::Mgr | ServiceType::VM)
             || (ty.vm == VmType::AppVM && ty.service != ServiceType::Svc);
         Ok(Self {
             name: req.name,
