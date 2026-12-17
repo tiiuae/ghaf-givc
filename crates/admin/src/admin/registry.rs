@@ -194,13 +194,18 @@ impl Registry {
         state.values().filter(|x| x.watch).cloned().collect()
     }
 
-    pub(crate) fn update_state(&self, name: &str, status: UnitStatus) -> anyhow::Result<()> {
+    /// Returns whether the status changed. An event is sent only on change.
+    pub(crate) fn update_state(&self, name: &str, status: UnitStatus) -> anyhow::Result<bool> {
         let mut state = self.map.lock().unwrap();
         state
             .get_mut(name)
             .map(|e| {
-                e.status = status;
-                self.send_event(Event::UnitStatusChanged(e.clone().into()));
+                let changed = e.status != status;
+                if changed {
+                    e.status = status;
+                    self.send_event(Event::UnitStatusChanged(e.clone().into()));
+                }
+                changed
             })
             .with_context(|| format!("Can't update state for {name}, is not registered"))
     }

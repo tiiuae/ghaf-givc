@@ -400,7 +400,7 @@ impl AdminServiceImpl {
                 Ok(()) // FIXME: should use `?` from line above, why it didn't work?
             }
             (_, ServiceType::VM) => {
-                info!("VM unit {} is not active", entry.name);
+                debug!("VM unit {} is not recovered", entry.name);
                 Ok(())
             }
             (x, y) => {
@@ -424,8 +424,9 @@ impl AdminServiceImpl {
                     error!("Status of {} is invalid: {status:?}", entry.name);
                 }
                 let inactive = status.active_state != "active";
+                let is_vm = entry.r#type.service == ServiceType::VM;
                 // Difference from "go" algorithm -- save new status before recovering attempt
-                if inactive {
+                if inactive && !is_vm {
                     error!(
                         "Status of {} is {}, instead of active. Recovering.",
                         entry.name, status.active_state
@@ -433,10 +434,16 @@ impl AdminServiceImpl {
                 }
 
                 trace!("Status of {} is {:?} (updated)", entry.name, status);
+                let vm_active_state = is_vm.then(|| status.active_state.clone());
                 // We have immutable copy of entry here, but need update _in registry_ copy
-                self.registry.update_state(&entry.name, status)?;
+                let changed = self.registry.update_state(&entry.name, status)?;
 
-                if invalid || inactive {
+                // VMs are not recovered, so only report their state changes
+                if let Some(active_state) = vm_active_state {
+                    if changed {
+                        info!("VM unit {} is {}", entry.name, active_state);
+                    }
+                } else if invalid || inactive {
                     self.handle_error(entry)
                         .await
                         .context("during handle error")?;
