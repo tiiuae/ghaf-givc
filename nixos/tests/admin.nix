@@ -7,7 +7,7 @@
 }:
 {
   perSystem =
-    { self', ... }:
+    { self', pkgs, ... }:
     {
       vmTests.tests.admin = {
         module = {
@@ -44,14 +44,10 @@
               host = nodes.hostvm.givc.host.network.agent.transport;
               cli = "${self'.packages.givc-admin.cli}/bin/givc-cli";
               expected = "givc-ghaf-host.service"; # Name which we _expect_ to see registered in admin server's registry
+              cliCerts = "--cacert /etc/givc/ca-cert.pem --cert /etc/givc/cert.pem --key /etc/givc/key.pem";
               cliArgs =
                 "--name ${admin.name} --addr ${admin.addr} --port ${admin.port} "
-                + "${
-                  if tls then
-                    "--cacert /etc/givc/ca-cert.pem --cert /etc/givc/cert.pem --key /etc/givc/key.pem"
-                  else
-                    "--notls"
-                }";
+                + (if tls then cliCerts else "--notls");
               grpcurl = "grpcurl -cacert /etc/givc/ca-cert.pem -cert /etc/givc/cert.pem -key /etc/givc/key.pem";
               userSocket =
                 lib.strings.replaceStrings [ "%U" ] [ "1000" ]
@@ -130,6 +126,20 @@
                   # Ensure, that hostvm's agent registered in admin service. It take ~10 seconds to spin up and register itself
                   print(hostvm.succeed("${cli} ${cliArgs} test ensure --retry 60 --type 0 ${expected}"))
                   print(hostvm.succeed("${cli} ${cliArgs} test ensure --retry 60 --type 11 --vm app-vm microvm@app-vm.service"))
+
+              with subtest("GIVC client prefers X25519MLKEM768 over X25519"):
+                  # Keep both groups at equal priority so OpenSSL honors the client's order.
+                  adminvm.succeed(
+                      "timeout 30 ${pkgs.openssl}/bin/openssl s_server -accept 127.0.0.1:9443 "
+                      "-tls1_3 -groups X25519:X25519MLKEM768 -alpn h2 -naccept 1 -rev "
+                      "-cert /etc/givc/cert.pem -key /etc/givc/key.pem "
+                      "-Verify 1 -verify_return_error -CAfile /etc/givc/ca-cert.pem "
+                      "</dev/null >/tmp/givc-tls.log 2>&1 &"
+                  )
+                  adminvm.wait_until_succeeds("grep -q '^ACCEPT' /tmp/givc-tls.log", timeout=10)
+                  # The probe terminates TLS but does not implement the gRPC service.
+                  adminvm.execute("${cli} --name ${admin.name} --addr 127.0.0.1 --port 9443 ${cliCerts} query-list")
+                  adminvm.succeed("grep -F 'Peer Temp Key: X25519MLKEM768' /tmp/givc-tls.log")
 
               # TLS-IP verification: badvm has cert with wrong IP, connections should be rejected
               with subtest("tls-ip: valid cert connects to agent"):

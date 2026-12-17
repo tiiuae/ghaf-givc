@@ -1394,6 +1394,7 @@ dependencies = [
  "gethostname",
  "givc-common",
  "hyper-util",
+ "rustls",
  "tokio",
  "tokio-stream",
  "tokio-vsock",

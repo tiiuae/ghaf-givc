@@ -202,7 +202,10 @@ func (c *StatsController) GetProcessStats(ctx context.Context) (*stats_api.Proce
 		if err != nil {
 			return nil, fmt.Errorf("failed to read stats")
 		}
-		jiffies += jif
+		// guest and guest_nice are already included in user and nice
+		if i < SysGuest {
+			jiffies += jif
+		}
 		totals[i] = jif
 		i++
 		if i > SysGuestNice {
@@ -305,7 +308,7 @@ outer:
 	for _, proc := range changes[:min(5, len(changes))] {
 		userPct := float32(proc.values[ProcUserTime]) * 100 / float32(djiffies)
 		sysPct := float32(proc.values[ProcSysTime]) * 100 / float32(djiffies)
-		memProcs = append(cpuProcs, &stats_api.ProcessStat{Name: proc.name, User: userPct, Sys: sysPct, ResSetSize: proc.values[ProcResidentSetSize]})
+		memProcs = append(memProcs, &stats_api.ProcessStat{Name: proc.name, User: userPct, Sys: sysPct, ResSetSize: proc.values[ProcResidentSetSize]})
 	}
 
 	return &stats_api.ProcessStats{CpuProcesses: cpuProcs, MemProcesses: memProcs, UserCycles: usercycles, SysCycles: syscycles, TotalCycles: djiffies, Total: 0, Running: 0}, nil

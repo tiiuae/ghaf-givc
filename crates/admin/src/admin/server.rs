@@ -35,7 +35,7 @@ use crate::pb::{
     },
 };
 use crate::systemd_api::client::SystemDClient;
-use crate::types::{ServiceType, UnitStatus, UnitType, VmType};
+use crate::types::{ServiceType, UnitType, VmType};
 use crate::utils::naming::{VmName, parse_agent_name, parse_vm_name};
 use crate::utils::tonic::{Stream, escalate};
 
@@ -408,6 +408,10 @@ impl AdminServiceImpl {
                 }
                 Ok(()) // FIXME: should use `?` from line above, why it didn't work?
             }
+            (_, ServiceType::VM) => {
+                debug!("VM unit {} is not recovered", entry.name);
+                Ok(())
+            }
             (x, y) => {
                 error!("Don't known how to handle_error for VM type: {x:?}:{y:?}");
                 Ok(())
@@ -428,13 +432,10 @@ impl AdminServiceImpl {
                 if invalid {
                     error!("Status of {} is invalid: {status:?}", entry.name);
                 }
-                let inactive = unexpected_inactivity(
-                    &entry,
-                    &status,
-                    self.runtime_registration.as_ref().map(|(slots, _)| *slots),
-                );
+                let inactive = status.active_state != "active";
+                let is_vm = entry.r#type.service == ServiceType::VM;
                 // Difference from "go" algorithm -- save new status before recovering attempt
-                if inactive {
+                if inactive && !is_vm {
                     error!(
                         "Status of {} is {}, instead of active. Recovering.",
                         entry.name, status.active_state
@@ -442,10 +443,16 @@ impl AdminServiceImpl {
                 }
 
                 trace!("Status of {} is {:?} (updated)", entry.name, status);
+                let vm_active_state = is_vm.then(|| status.active_state.clone());
                 // We have immutable copy of entry here, but need update _in registry_ copy
-                self.registry.update_state(&entry.name, status)?;
+                let changed = self.registry.update_state(&entry.name, status)?;
 
-                if invalid || inactive {
+                // VMs are not recovered, so only report their state changes
+                if let Some(active_state) = vm_active_state {
+                    if changed {
+                        info!("VM unit {} is {}", entry.name, active_state);
+                    }
+                } else if invalid || inactive {
                     self.handle_error(entry)
                         .await
                         .context("during handle error")?;
@@ -552,23 +559,6 @@ fn app_success() -> anyhow::Result<ApplicationResponse> {
         app_status: String::from("Command successful."),
     };
     Ok(res)
-}
-
-fn unexpected_inactivity(
-    entry: &RegistryEntry,
-    status: &UnitStatus,
-    runtime_slots: Option<&HashSet<String>>,
-) -> bool {
-    if status.active_state == "active" {
-        return false;
-    }
-    // The host keeps on-demand VM units loaded even when their slots are empty.
-    let idle_slot = entry.r#type.vm == VmType::AppVM
-        && entry.r#type.service == ServiceType::VM
-        && status.load_state == "loaded"
-        && status.is_exitted()
-        && runtime_slots.is_some_and(|slots| entry.vm_name().is_some_and(|vm| slots.contains(vm)));
-    !idle_slot
 }
 
 #[derive(Debug, PartialEq)]
@@ -1242,31 +1232,6 @@ impl pb::admin_service_server::AdminService for AdminService {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn monitor_accepts_a_stopped_runtime_vm_but_still_detects_faults() {
-        let slots = HashSet::from(["rtapp-17-vm".to_owned()]);
-        let mut entry = RegistryEntry::dummy(VmName::Vm("rtapp-17-vm").vm_service());
-        entry.r#type.service = ServiceType::VM;
-        let mut status = entry.status.clone();
-        status.active_state = "inactive".into();
-        status.sub_state = "dead".into();
-        assert!(!unexpected_inactivity(&entry, &status, Some(&slots)));
-        assert!(unexpected_inactivity(&entry, &status, None));
-
-        status.active_state = "failed".into();
-        assert!(unexpected_inactivity(&entry, &status, Some(&slots)));
-        status.active_state = "inactive".into();
-        status.load_state = "not-found".into();
-        assert!(unexpected_inactivity(&entry, &status, Some(&slots)));
-        status.load_state = "loaded".into();
-
-        entry.name = VmName::Vm("rtapp-18-vm").vm_service();
-        assert!(unexpected_inactivity(&entry, &status, Some(&slots)));
-        entry.name = VmName::Vm("rtapp-17-vm").agent_service();
-        entry.r#type.service = ServiceType::Mgr;
-        assert!(unexpected_inactivity(&entry, &status, Some(&slots)));
-    }
 
     #[test]
     fn runtime_registration_is_scoped_to_the_authenticated_slot() {

@@ -14,7 +14,6 @@ struct Cli {
 
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
-    println!("CLI is {cli:#?}");
 
     let cert_file = std::fs::read(cli.cert)?;
 

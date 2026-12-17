@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::time;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::interval;
-use tracing::info;
+use tracing::{debug, info};
 
 #[derive(Debug, Parser)] // requires `derive` feature
 #[command(name = "givc-cli")]
@@ -549,7 +549,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     givc::trace_init()?;
 
     let cli = Cli::parse();
-    info!("CLI is {:#?}", cli);
+    debug!("CLI is {:#?}", cli);
 
     let tls = if cli.notls {
         None
