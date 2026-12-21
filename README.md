@@ -28,6 +28,15 @@ To build the automated API documentation locally, use:
 nix build .#docs
 ```
 
+### Runtime AppVM peers
+
+On the admin service, set `GIVC_PINNED_PEERS` to the space-separated
+`rtapp-<number>-vm` names and `GIVC_RUNTIME_HOST` to the host certificate's
+DNS name. For each allocated slot, provision `issuer.pem` (outbound trust)
+and `leaf.der` (inbound peer certificate) in `/run/ghaf-runtime-trust/<name>/`.
+Removing its credentials retires the slot. The host registers the VM unit.
+The slot registers its own agent at its certified TCP address on port 9000.
+
 ## Licensing
 
 The Ghaf team uses several licenses to distribute software and documentation:
