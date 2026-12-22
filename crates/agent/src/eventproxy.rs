@@ -178,7 +178,7 @@ impl EventProxyController {
 
             let connect = tokio::select! {
                 () = shutdown.cancelled() => None,
-                result = endpoint.connect() => Some(result),
+                result = endpoint.connect_stream() => Some(result),
             };
             let Some(connect) = connect else {
                 bail!("event: shutdown while connecting to consumer");

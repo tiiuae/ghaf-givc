@@ -101,12 +101,25 @@ impl EndpointConfig {
     /// # Errors
     /// Fails if connection failed
     pub async fn connect(&self) -> anyhow::Result<Channel> {
+        self.connect_with_options(Some(RPC_TIMEOUT)).await
+    }
+
+    /// Connect to configured endpoint without timeout for streaming
+    /// # Errors
+    /// Fails if connection failed
+    pub async fn connect_stream(&self) -> anyhow::Result<Channel> {
+        self.connect_with_options(None).await
+    }
+
+    async fn connect_with_options(&self, timeout: Option<Duration>) -> anyhow::Result<Channel> {
         let url = transport_config_to_url(&self.transport.address, self.tls.is_some());
         debug!("Connecting to {url}, TLS name {:?}", &self.tls);
         let mut endpoint = Endpoint::try_from(url.clone())?
             .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(RPC_TIMEOUT)
             .concurrency_limit(30);
+        if let Some(timeout) = timeout {
+            endpoint = endpoint.timeout(timeout);
+        }
         if let Some(tls) = &self.tls {
             endpoint = endpoint.tls_config(tls.client_config()?)?;
         }
