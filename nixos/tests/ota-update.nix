@@ -87,6 +87,8 @@ let
         ];
         services.nix-serve = {
           enable = true;
+          # nix >= 2.35 no longer ships the perl bindings nix-serve depends on
+          package = pkgs.nix-serve-ng;
           secretKeyFile = "${./snakeoil/nix-serve.key}";
         };
         services.ota-update-server = {

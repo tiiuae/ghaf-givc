@@ -18,7 +18,8 @@ pub(crate) struct NixosVersion {
 }
 
 static JSON_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?s)cat <<EOF\s*(\{.*?\})\s*EOF").expect("Invalid HEREDOC regex")
+    // Delimiter is quoted (`<<'EOF'`) since nixpkgs 23bf328, unquoted before
+    Regex::new(r"(?s)cat <<'?EOF'?\s*(\{.*?\})\s*EOF").expect("Invalid HEREDOC regex")
 });
 
 static KERNEL_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -78,4 +79,37 @@ pub(crate) async fn read_kernel_version(toplevel: &Path) -> anyhow::Result<Strin
     }
 
     anyhow::bail!("Unable to find kernel version")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const JSON: &str = r#"{"configurationRevision":"abc","nixosVersion":"26.11.20261221.23bf328","nixpkgsRevision":"23bf328"}"#;
+
+    fn script(heredoc: &str) -> String {
+        format!(
+            "#! /bin/sh\ncase \"$1\" in\n  --json)\n    cat {heredoc}\n{JSON}\nEOF\n    ;;\nesac\n"
+        )
+    }
+
+    fn parse(script: &str) -> NixosVersion {
+        let caps = JSON_RE.captures(script).expect("heredoc JSON not found");
+        serde_json::from_str(&caps[1]).expect("invalid JSON")
+    }
+
+    #[test]
+    fn extracts_json_from_unquoted_heredoc() {
+        let version = parse(&script("<<EOF"));
+        assert_eq!(version.nixos_version, "26.11.20261221.23bf328");
+        assert_eq!(version.nixpkgs_revision.as_deref(), Some("23bf328"));
+    }
+
+    // nixpkgs 23bf328 changed nixos-version.sh to `cat <<'EOF'`
+    #[test]
+    fn extracts_json_from_quoted_heredoc() {
+        let version = parse(&script("<<'EOF'"));
+        assert_eq!(version.nixos_version, "26.11.20261221.23bf328");
+        assert_eq!(version.configuration_revision.as_deref(), Some("abc"));
+    }
 }

@@ -379,7 +379,7 @@ impl AdminServiceImpl {
     }
 
     async fn handle_error(&self, entry: RegistryEntry) -> anyhow::Result<()> {
-        info!(
+        debug!(
             "Handling error for {} vm type {} service type {}",
             entry.name, entry.r#type.vm, entry.r#type.service
         );
@@ -393,6 +393,7 @@ impl AdminServiceImpl {
             }
             (VmType::AppVM | VmType::SysVM, ServiceType::Mgr) => {
                 if let Placement::Managed { vm: vm_name, .. } = entry.placement {
+                    info!("Recovering {} by starting VM {vm_name}", entry.name);
                     self.start_vm(&vm_name)
                         .await
                         .with_context(|| format!("handing error, by restart VM {}", entry.name))?;
@@ -419,16 +420,21 @@ impl AdminServiceImpl {
                     .context("during handle error")?;
             }
             Ok(status) => {
+                // An app that ended has its unit removed by the agent. This is the
+                // regular end of its life, not an error, and nothing is recovered.
+                let is_app =
+                    entry.r#type.vm == VmType::AppVM && entry.r#type.service == ServiceType::App;
+                let exited_app = is_app && status.is_exitted();
                 let invalid = !status.is_valid();
-                if invalid {
+                if invalid && !exited_app {
                     error!("Status of {} is invalid: {status:?}", entry.name);
                 }
                 let inactive = status.active_state != "active";
                 let is_vm = entry.r#type.service == ServiceType::VM;
                 // Difference from "go" algorithm -- save new status before recovering attempt
-                if inactive && !is_vm {
+                if inactive && !is_vm && !exited_app {
                     error!(
-                        "Status of {} is {}, instead of active. Recovering.",
+                        "Status of {} is {}, instead of active",
                         entry.name, status.active_state
                     );
                 }
@@ -444,6 +450,9 @@ impl AdminServiceImpl {
                         info!("VM unit {} is {}", entry.name, active_state);
                     }
                 } else if invalid || inactive {
+                    if exited_app && changed {
+                        info!("App {} exited", entry.name);
+                    }
                     self.handle_error(entry)
                         .await
                         .context("during handle error")?;
