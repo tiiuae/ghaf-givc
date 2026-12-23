@@ -27,6 +27,16 @@
                       name = "clearexit";
                       command = "/run/current-system/sw/bin/sleep 5";
                     }
+                    {
+                      # Keeps running, unless the test asks it to fail at launch
+                      name = "failflag";
+                      command = "${pkgs.writeShellScript "failflag" ''
+                        if [ -e /tmp/failflag ]; then
+                          exit 3
+                        fi
+                        exec sleep infinity
+                      ''}";
+                    }
                   ];
                 };
               };
@@ -260,6 +270,32 @@
                   print(hostvm.succeed("${cli} ${cliArgs} start app --vm app-vm clearexit"))
                   time.sleep(20) # Give few seconds to application to spin up, exit, then start it again
                   print(hostvm.succeed("${cli} ${cliArgs} start app --vm app-vm clearexit"))
+
+              def registered(name):
+                  js = hostvm.succeed("${cli} ${cliArgs} query-list --as-json 2>/dev/null")
+                  return [each for each in json.loads(js) if each["name"] == name]
+
+              def user_unit_load_state(name):
+                  return appvm.succeed(f"systemctl --user --machine=ghaf@.host show -P LoadState {name}").strip()
+
+              with subtest("failed app is reported and cleaned up"):
+                  print(hostvm.succeed("${cli} ${cliArgs} start app --vm app-vm failflag"))
+                  assert registered("failflag@0.service")[0]["status"] == "Running"
+
+                  # A second instance that fails at launch must not pass as merged into the first
+                  appvm.succeed("touch /tmp/failflag")
+                  print(hostvm.fail("${cli} ${cliArgs} start app --vm app-vm failflag 2>&1"))
+                  appvm.succeed("rm /tmp/failflag")
+                  assert not registered("failflag@1.service"), "failed instance is registered"
+                  assert user_unit_load_state("failflag@1.service") == "not-found", "failed unit was not collected"
+
+                  # A running instance that fails is collected and deregistered, its name is free again
+                  appvm.succeed("systemctl --user --machine=ghaf@.host kill -s KILL failflag@0.service")
+                  hostvm.wait_until_succeeds("! ${cli} ${cliArgs} query-list --as-json 2>/dev/null | grep -q failflag@0.service", timeout=30)
+                  assert user_unit_load_state("failflag@0.service") == "not-found", "failed unit was not collected"
+                  print(hostvm.succeed("${cli} ${cliArgs} start app --vm app-vm failflag"))
+                  assert registered("failflag@0.service") and not registered("failflag@1.service"), "name was not reused"
+                  print(hostvm.succeed("${cli} ${cliArgs} stop app failflag@0.service"))
 
               with subtest("setup app-vm policies"):
                   time.sleep(5)

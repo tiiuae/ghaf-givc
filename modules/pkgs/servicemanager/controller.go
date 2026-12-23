@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	// "sync"
+	"sync"
 	"syscall"
 	"time"
 
@@ -34,6 +34,10 @@ type SystemdController struct {
 	whitelist    []string
 	applications []givc_types.ApplicationManifest
 	cancelCtx    context.CancelFunc
+
+	// Subscribers to the active state changes that systemd signals for a unit
+	unitStatesMu sync.Mutex
+	unitStates   map[string]chan string
 }
 
 // NewController creates a new SystemdController instance, connecting to either the system or session bus, depending
@@ -55,6 +59,7 @@ func NewController(whitelist []string, applications []givc_types.ApplicationMani
 	if err != nil {
 		return nil, err
 	}
+	c.watchUnitStates(ctx)
 
 	// Check unit whitelist
 	c.whitelist = whitelist
@@ -75,6 +80,60 @@ func NewController(whitelist []string, applications []givc_types.ApplicationMani
 	}
 
 	return &c, nil
+}
+
+// watchUnitStates forwards the active state changes signalled by systemd to
+// the subscribers registered with subscribeUnitState. The signals are the only
+// way to learn how a unit ended that systemd collects right away, as a later
+// status query can no longer tell a failure from a clean exit.
+func (c *SystemdController) watchUnitStates(ctx context.Context) {
+	c.unitStates = make(map[string]chan string)
+	if err := c.conn.Subscribe(); err != nil {
+		// Without signals, StartApplication falls back to status queries
+		log.Warnf("cannot subscribe to systemd signals: %v", err)
+		return
+	}
+	updates := make(chan *dbus.PropertiesUpdate, 256)
+	errs := make(chan error, 1)
+	c.conn.SetPropertiesSubscriber(updates, errs)
+
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case err := <-errs:
+				log.Warnf("lost systemd unit state updates: %v", err)
+			case update := <-updates:
+				state, ok := update.Changed["ActiveState"].Value().(string)
+				if !ok {
+					continue
+				}
+				c.unitStatesMu.Lock()
+				if states, found := c.unitStates[update.UnitName]; found {
+					select {
+					case states <- state:
+					default:
+					}
+				}
+				c.unitStatesMu.Unlock()
+			}
+		}
+	}()
+}
+
+// subscribeUnitState returns a channel with the active states a unit enters
+// from now on, and a function to end the subscription.
+func (c *SystemdController) subscribeUnitState(name string) (<-chan string, func()) {
+	states := make(chan string, 16)
+	c.unitStatesMu.Lock()
+	c.unitStates[name] = states
+	c.unitStatesMu.Unlock()
+	return states, func() {
+		c.unitStatesMu.Lock()
+		delete(c.unitStates, name)
+		c.unitStatesMu.Unlock()
+	}
 }
 
 func (c *SystemdController) Close() {
@@ -464,6 +523,11 @@ func (c *SystemdController) StartApplication(ctx context.Context, serviceName st
 		}
 	}
 
+	// Follow the state of the new unit from before it exists, so that no
+	// transition is missed
+	unitStates, unsubscribe := c.subscribeUnitState(serviceName)
+	defer unsubscribe()
+
 	// Start application
 	jobStatus := make(chan string)
 	_, err = c.conn.StartTransientUnitContext(ctx, serviceName, "replace", props, jobStatus)
@@ -493,52 +557,79 @@ func (c *SystemdController) StartApplication(ctx context.Context, serviceName st
 	}
 	deadline := time.After(waitTime)
 
-watch:
-	for {
-		// Query unit file with exact name. This will always returns a unit status
-		runUnit, err := c.conn.ListUnitsByNamesContext(ctx, []string{serviceName})
-		if err != nil {
-			return nil, fmt.Errorf("failed to watch unit %s", serviceName)
+	// exited reports the unit that represents an application whose own unit ended
+	exited := func() *dbus.UnitStatus {
+		if len(serviceUnits) > 0 {
+			// A merge candidate was found, the application runs in that unit
+			return &serviceUnits[0]
 		}
-		activeState := runUnit[0].ActiveState
+		log.Infof("Failed to find unit with name %s after successful start of application", appName)
+		return &dbus.UnitStatus{
+			Name:        serviceName,
+			Description: fmt.Sprintf("Exited application: %s", serviceName),
+			ActiveState: "inactive",
+			SubState:    "dead",
+		}
+	}
 
+	// The unit is collected by systemd as soon as it ends, so its end state is
+	// taken from the signalled state changes. 'inactive' is also signalled
+	// when the unit is created, hence it only counts after the unit was active.
+	wasActive := false
+	ended := func(state string) (bool, error) {
+		switch state {
+		case "active":
+			wasActive = true
+		case "failed":
+			return true, fmt.Errorf("application started but failed: %s", serviceName)
+		case "inactive":
+			return wasActive, nil
+		}
+		return false, nil
+	}
+
+	for {
 		select {
 		case <-ctx.Done():
 			return nil, fmt.Errorf("context cancelled during service watch")
 
+		case state := <-unitStates:
+			if done, err := ended(state); err != nil {
+				return nil, err
+			} else if done {
+				return exited(), nil
+			}
+
 		case <-deadline:
-			// Service is still active, it needs to be registered with admin
-			serviceUnits = runUnit
-			break watch
-
-		default:
-			switch {
-			case activeState == "inactive":
-				// Service is reported inactive, which means the unit file was removed.
-				switch len(serviceUnits) {
-				case 0:
-					// Service is inactive and no merge candicate was found, so we report a dead unit.
-					serviceUnits = append(serviceUnits, dbus.UnitStatus{
-						Name:        serviceName,
-						Description: fmt.Sprintf("Exited application: %s", serviceName),
-						ActiveState: "inactive",
-						SubState:    "dead",
-					})
-					log.Infof("Failed to find unit with name %s after successful start of application", appName)
+			// Handle the state changes that are already signalled first
+			for pending := true; pending; {
+				select {
+				case state := <-unitStates:
+					if done, err := ended(state); err != nil {
+						return nil, err
+					} else if done {
+						return exited(), nil
+					}
 				default:
-					// Service is inactive, but a merge candidate was found as serviceUnits is not empty.
+					pending = false
 				}
-				break watch
+			}
 
-			case activeState == "failed":
-				// Service failed to execute successfully
+			// Query unit with exact name. This will always return a unit status
+			runUnit, err := c.conn.ListUnitsByNamesContext(ctx, []string{serviceName})
+			if err != nil || len(runUnit) == 0 {
+				return nil, fmt.Errorf("failed to watch unit %s", serviceName)
+			}
+			switch runUnit[0].ActiveState {
+			case "inactive":
+				// The unit is gone although no state change was signalled
+				return exited(), nil
+			case "failed":
 				return nil, fmt.Errorf("application started but failed: %s", serviceName)
-
 			default:
-				continue
+				// Service is still active, it needs to be registered with admin
+				return &runUnit[0], nil
 			}
 		}
 	}
-
-	return &serviceUnits[0], nil
 }
