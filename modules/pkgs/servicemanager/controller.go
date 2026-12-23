@@ -411,7 +411,14 @@ func (c *SystemdController) StartApplication(ctx context.Context, serviceName st
 		Name:  "Environment",
 		Value: godbus.MakeVariant(os.Environ()),
 	}
-	props = append(props, propDescription, propExecStart, propType, probEnvironment)
+	// Let systemd also collect the unit when the application exits non-zero or
+	// is killed. A failed transient unit otherwise stays loaded: its name cannot
+	// be started again, and stopping it reports 'failed' instead of 'inactive'.
+	propCollectMode := dbus.Property{
+		Name:  "CollectMode",
+		Value: godbus.MakeVariant("inactive-or-failed"),
+	}
+	props = append(props, propDescription, propExecStart, propType, probEnvironment, propCollectMode)
 
 	// Since units are merged silently, we are matching running units with the
 	// current applications command before we start the application.
