@@ -128,6 +128,32 @@ impl AdminClient {
         Ok(response.into_inner())
     }
 
+    /// Start application and request window activation via admin server.
+    ///
+    /// # Errors
+    /// Fails if error happens during RPC.
+    pub async fn start_app_with_activation(
+        &self,
+        app_name: String,
+        vm_name: String,
+        args: Vec<String>,
+    ) -> anyhow::Result<pb::admin::StartResponse> {
+        let request = pb::admin::ApplicationRequest {
+            app_name,
+            vm_name: Some(vm_name),
+            args,
+        };
+
+        let response = self
+            .connect_to()
+            .await?
+            .start_application_with_activation(request)
+            .await
+            .rewrap_err()?;
+
+        Ok(response.into_inner())
+    }
+
     /// Start VM via admin server
     /// # Errors
     /// Fails if error happens during RPC

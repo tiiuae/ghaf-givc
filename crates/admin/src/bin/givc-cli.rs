@@ -56,6 +56,8 @@ enum StartSub {
         vm: String,
         #[arg(last = true)]
         args: Vec<String>,
+        #[arg(long)]
+        activate: bool,
     },
     Vm {
         vm: String,
@@ -70,7 +72,18 @@ enum StartSub {
 impl StartSub {
     async fn start(self, admin: AdminClient) -> anyhow::Result<()> {
         let response = match self {
-            StartSub::App { app, vm, args } => admin.start_app(app, vm, args).await?,
+            StartSub::App {
+                app,
+                vm,
+                args,
+                activate,
+            } => {
+                if activate {
+                    admin.start_app_with_activation(app, vm, args).await?
+                } else {
+                    admin.start_app(app, vm, args).await?
+                }
+            }
             StartSub::Vm { vm } => admin.start_vm(vm).await?,
             StartSub::Service { servicename, vm } => admin.start_service(servicename, vm).await?,
         };

@@ -26,37 +26,38 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	AdminService_RegisterService_FullMethodName   = "/admin.AdminService/RegisterService"
-	AdminService_StartApplication_FullMethodName  = "/admin.AdminService/StartApplication"
-	AdminService_StartVM_FullMethodName           = "/admin.AdminService/StartVM"
-	AdminService_StartService_FullMethodName      = "/admin.AdminService/StartService"
-	AdminService_StopService_FullMethodName       = "/admin.AdminService/StopService"
-	AdminService_PauseApplication_FullMethodName  = "/admin.AdminService/PauseApplication"
-	AdminService_ResumeApplication_FullMethodName = "/admin.AdminService/ResumeApplication"
-	AdminService_StopApplication_FullMethodName   = "/admin.AdminService/StopApplication"
-	AdminService_SetLocale_FullMethodName         = "/admin.AdminService/SetLocale"
-	AdminService_SetTimezone_FullMethodName       = "/admin.AdminService/SetTimezone"
-	AdminService_Poweroff_FullMethodName          = "/admin.AdminService/Poweroff"
-	AdminService_Reboot_FullMethodName            = "/admin.AdminService/Reboot"
-	AdminService_Suspend_FullMethodName           = "/admin.AdminService/Suspend"
-	AdminService_Wakeup_FullMethodName            = "/admin.AdminService/Wakeup"
-	AdminService_GetUnitStatus_FullMethodName     = "/admin.AdminService/GetUnitStatus"
-	AdminService_GetStats_FullMethodName          = "/admin.AdminService/GetStats"
-	AdminService_QueryList_FullMethodName         = "/admin.AdminService/QueryList"
-	AdminService_Watch_FullMethodName             = "/admin.AdminService/Watch"
-	AdminService_ListGenerations_FullMethodName   = "/admin.AdminService/ListGenerations"
-	AdminService_SetGeneration_FullMethodName     = "/admin.AdminService/SetGeneration"
-	AdminService_Discover_FullMethodName          = "/admin.AdminService/Discover"
-	AdminService_Changelog_FullMethodName         = "/admin.AdminService/Changelog"
-	AdminService_Pull_FullMethodName              = "/admin.AdminService/Pull"
-	AdminService_ImportBundle_FullMethodName      = "/admin.AdminService/ImportBundle"
-	AdminService_DiscardCandidate_FullMethodName  = "/admin.AdminService/DiscardCandidate"
-	AdminService_CandidateStatus_FullMethodName   = "/admin.AdminService/CandidateStatus"
-	AdminService_InstallCandidate_FullMethodName  = "/admin.AdminService/InstallCandidate"
-	AdminService_ImageInstall_FullMethodName      = "/admin.AdminService/ImageInstall"
-	AdminService_NotifyUser_FullMethodName        = "/admin.AdminService/NotifyUser"
-	AdminService_Ctap_FullMethodName              = "/admin.AdminService/Ctap"
-	AdminService_Sysinfo_FullMethodName           = "/admin.AdminService/Sysinfo"
+	AdminService_RegisterService_FullMethodName                = "/admin.AdminService/RegisterService"
+	AdminService_StartApplication_FullMethodName               = "/admin.AdminService/StartApplication"
+	AdminService_StartApplicationWithActivation_FullMethodName = "/admin.AdminService/StartApplicationWithActivation"
+	AdminService_StartVM_FullMethodName                        = "/admin.AdminService/StartVM"
+	AdminService_StartService_FullMethodName                   = "/admin.AdminService/StartService"
+	AdminService_StopService_FullMethodName                    = "/admin.AdminService/StopService"
+	AdminService_PauseApplication_FullMethodName               = "/admin.AdminService/PauseApplication"
+	AdminService_ResumeApplication_FullMethodName              = "/admin.AdminService/ResumeApplication"
+	AdminService_StopApplication_FullMethodName                = "/admin.AdminService/StopApplication"
+	AdminService_SetLocale_FullMethodName                      = "/admin.AdminService/SetLocale"
+	AdminService_SetTimezone_FullMethodName                    = "/admin.AdminService/SetTimezone"
+	AdminService_Poweroff_FullMethodName                       = "/admin.AdminService/Poweroff"
+	AdminService_Reboot_FullMethodName                         = "/admin.AdminService/Reboot"
+	AdminService_Suspend_FullMethodName                        = "/admin.AdminService/Suspend"
+	AdminService_Wakeup_FullMethodName                         = "/admin.AdminService/Wakeup"
+	AdminService_GetUnitStatus_FullMethodName                  = "/admin.AdminService/GetUnitStatus"
+	AdminService_GetStats_FullMethodName                       = "/admin.AdminService/GetStats"
+	AdminService_QueryList_FullMethodName                      = "/admin.AdminService/QueryList"
+	AdminService_Watch_FullMethodName                          = "/admin.AdminService/Watch"
+	AdminService_ListGenerations_FullMethodName                = "/admin.AdminService/ListGenerations"
+	AdminService_SetGeneration_FullMethodName                  = "/admin.AdminService/SetGeneration"
+	AdminService_Discover_FullMethodName                       = "/admin.AdminService/Discover"
+	AdminService_Changelog_FullMethodName                      = "/admin.AdminService/Changelog"
+	AdminService_Pull_FullMethodName                           = "/admin.AdminService/Pull"
+	AdminService_ImportBundle_FullMethodName                   = "/admin.AdminService/ImportBundle"
+	AdminService_DiscardCandidate_FullMethodName               = "/admin.AdminService/DiscardCandidate"
+	AdminService_CandidateStatus_FullMethodName                = "/admin.AdminService/CandidateStatus"
+	AdminService_InstallCandidate_FullMethodName               = "/admin.AdminService/InstallCandidate"
+	AdminService_ImageInstall_FullMethodName                   = "/admin.AdminService/ImageInstall"
+	AdminService_NotifyUser_FullMethodName                     = "/admin.AdminService/NotifyUser"
+	AdminService_Ctap_FullMethodName                           = "/admin.AdminService/Ctap"
+	AdminService_Sysinfo_FullMethodName                        = "/admin.AdminService/Sysinfo"
 )
 
 // AdminServiceClient is the client API for AdminService service.
@@ -67,6 +68,7 @@ type AdminServiceClient interface {
 	RegisterService(ctx context.Context, in *RegistryRequest, opts ...grpc.CallOption) (*RegistryResponse, error)
 	// Start a remote application
 	StartApplication(ctx context.Context, in *ApplicationRequest, opts ...grpc.CallOption) (*StartResponse, error)
+	StartApplicationWithActivation(ctx context.Context, in *ApplicationRequest, opts ...grpc.CallOption) (*StartResponse, error)
 	// Start a VM
 	StartVM(ctx context.Context, in *StartVMRequest, opts ...grpc.CallOption) (*StartResponse, error)
 	// Start a remote service
@@ -140,6 +142,16 @@ func (c *adminServiceClient) StartApplication(ctx context.Context, in *Applicati
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(StartResponse)
 	err := c.cc.Invoke(ctx, AdminService_StartApplication_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *adminServiceClient) StartApplicationWithActivation(ctx context.Context, in *ApplicationRequest, opts ...grpc.CallOption) (*StartResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(StartResponse)
+	err := c.cc.Invoke(ctx, AdminService_StartApplicationWithActivation_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -492,6 +504,7 @@ type AdminServiceServer interface {
 	RegisterService(context.Context, *RegistryRequest) (*RegistryResponse, error)
 	// Start a remote application
 	StartApplication(context.Context, *ApplicationRequest) (*StartResponse, error)
+	StartApplicationWithActivation(context.Context, *ApplicationRequest) (*StartResponse, error)
 	// Start a VM
 	StartVM(context.Context, *StartVMRequest) (*StartResponse, error)
 	// Start a remote service
@@ -556,6 +569,9 @@ func (UnimplementedAdminServiceServer) RegisterService(context.Context, *Registr
 }
 func (UnimplementedAdminServiceServer) StartApplication(context.Context, *ApplicationRequest) (*StartResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method StartApplication not implemented")
+}
+func (UnimplementedAdminServiceServer) StartApplicationWithActivation(context.Context, *ApplicationRequest) (*StartResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method StartApplicationWithActivation not implemented")
 }
 func (UnimplementedAdminServiceServer) StartVM(context.Context, *StartVMRequest) (*StartResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method StartVM not implemented")
@@ -697,6 +713,24 @@ func _AdminService_StartApplication_Handler(srv interface{}, ctx context.Context
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(AdminServiceServer).StartApplication(ctx, req.(*ApplicationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AdminService_StartApplicationWithActivation_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ApplicationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AdminServiceServer).StartApplicationWithActivation(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AdminService_StartApplicationWithActivation_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AdminServiceServer).StartApplicationWithActivation(ctx, req.(*ApplicationRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1191,6 +1225,10 @@ var AdminService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "StartApplication",
 			Handler:    _AdminService_StartApplication_Handler,
+		},
+		{
+			MethodName: "StartApplicationWithActivation",
+			Handler:    _AdminService_StartApplicationWithActivation_Handler,
 		},
 		{
 			MethodName: "StartVM",
