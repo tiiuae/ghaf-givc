@@ -1180,10 +1180,11 @@ const file_admin_admin_proto_rawDesc = "" +
 	"\x04Args\x18\x02 \x03(\tR\x04Args\x12\x18\n" +
 	"\aPayload\x18\x03 \x01(\fR\aPayload\"&\n" +
 	"\fCtapResponse\x12\x16\n" +
-	"\x06Output\x18\x01 \x01(\fR\x06Output2\xda\x0f\n" +
+	"\x06Output\x18\x01 \x01(\fR\x06Output2\xaf\x10\n" +
 	"\fAdminService\x12D\n" +
 	"\x0fRegisterService\x12\x16.admin.RegistryRequest\x1a\x17.admin.RegistryResponse\"\x00\x12E\n" +
-	"\x10StartApplication\x12\x19.admin.ApplicationRequest\x1a\x14.admin.StartResponse\"\x00\x128\n" +
+	"\x10StartApplication\x12\x19.admin.ApplicationRequest\x1a\x14.admin.StartResponse\"\x00\x12S\n" +
+	"\x1eStartApplicationWithActivation\x12\x19.admin.ApplicationRequest\x1a\x14.admin.StartResponse\"\x00\x128\n" +
 	"\aStartVM\x12\x15.admin.StartVMRequest\x1a\x14.admin.StartResponse\"\x00\x12=\n" +
 	"\fStartService\x12\x15.admin.ServiceRequest\x1a\x14.admin.StartResponse\"\x00\x12B\n" +
 	"\vStopService\x12\x15.admin.ServiceRequest\x1a\x1a.admin.ApplicationResponse\"\x00\x12K\n" +
@@ -1284,68 +1285,70 @@ var file_admin_admin_proto_depIdxs = []int32{
 	21, // 8: admin.UserNotificationRequest.Notification:type_name -> notify.UserNotification
 	1,  // 9: admin.AdminService.RegisterService:input_type -> admin.RegistryRequest
 	3,  // 10: admin.AdminService.StartApplication:input_type -> admin.ApplicationRequest
-	5,  // 11: admin.AdminService.StartVM:input_type -> admin.StartVMRequest
-	6,  // 12: admin.AdminService.StartService:input_type -> admin.ServiceRequest
-	6,  // 13: admin.AdminService.StopService:input_type -> admin.ServiceRequest
-	3,  // 14: admin.AdminService.PauseApplication:input_type -> admin.ApplicationRequest
-	3,  // 15: admin.AdminService.ResumeApplication:input_type -> admin.ApplicationRequest
-	3,  // 16: admin.AdminService.StopApplication:input_type -> admin.ApplicationRequest
-	14, // 17: admin.AdminService.SetLocale:input_type -> admin.LocaleRequest
-	15, // 18: admin.AdminService.SetTimezone:input_type -> admin.TimezoneRequest
-	10, // 19: admin.AdminService.Poweroff:input_type -> admin.Empty
-	10, // 20: admin.AdminService.Reboot:input_type -> admin.Empty
-	10, // 21: admin.AdminService.Suspend:input_type -> admin.Empty
-	10, // 22: admin.AdminService.Wakeup:input_type -> admin.Empty
-	9,  // 23: admin.AdminService.GetUnitStatus:input_type -> admin.UnitStatusRequest
-	4,  // 24: admin.AdminService.GetStats:input_type -> admin.StatsRequest
-	10, // 25: admin.AdminService.QueryList:input_type -> admin.Empty
-	10, // 26: admin.AdminService.Watch:input_type -> admin.Empty
-	22, // 27: admin.AdminService.ListGenerations:input_type -> update.Empty
-	23, // 28: admin.AdminService.SetGeneration:input_type -> update.SetGenerationRequest
-	24, // 29: admin.AdminService.Discover:input_type -> update.RegistryDiscoverRequest
-	25, // 30: admin.AdminService.Changelog:input_type -> update.RegistryChangelogRequest
-	26, // 31: admin.AdminService.Pull:input_type -> update.RegistryPullRequest
-	27, // 32: admin.AdminService.ImportBundle:input_type -> update.LocalImportRequest
-	28, // 33: admin.AdminService.DiscardCandidate:input_type -> update.LocalCandidateRequest
-	28, // 34: admin.AdminService.CandidateStatus:input_type -> update.LocalCandidateRequest
-	28, // 35: admin.AdminService.InstallCandidate:input_type -> update.LocalCandidateRequest
-	29, // 36: admin.AdminService.ImageInstall:input_type -> update.ImageInstallRequest
-	16, // 37: admin.AdminService.NotifyUser:input_type -> admin.UserNotificationRequest
-	30, // 38: admin.AdminService.Ctap:input_type -> ctap.CtapRequest
-	10, // 39: admin.AdminService.Sysinfo:input_type -> admin.Empty
-	2,  // 40: admin.AdminService.RegisterService:output_type -> admin.RegistryResponse
-	7,  // 41: admin.AdminService.StartApplication:output_type -> admin.StartResponse
-	7,  // 42: admin.AdminService.StartVM:output_type -> admin.StartResponse
-	7,  // 43: admin.AdminService.StartService:output_type -> admin.StartResponse
-	8,  // 44: admin.AdminService.StopService:output_type -> admin.ApplicationResponse
-	8,  // 45: admin.AdminService.PauseApplication:output_type -> admin.ApplicationResponse
-	8,  // 46: admin.AdminService.ResumeApplication:output_type -> admin.ApplicationResponse
-	8,  // 47: admin.AdminService.StopApplication:output_type -> admin.ApplicationResponse
-	10, // 48: admin.AdminService.SetLocale:output_type -> admin.Empty
-	10, // 49: admin.AdminService.SetTimezone:output_type -> admin.Empty
-	10, // 50: admin.AdminService.Poweroff:output_type -> admin.Empty
-	10, // 51: admin.AdminService.Reboot:output_type -> admin.Empty
-	10, // 52: admin.AdminService.Suspend:output_type -> admin.Empty
-	10, // 53: admin.AdminService.Wakeup:output_type -> admin.Empty
-	19, // 54: admin.AdminService.GetUnitStatus:output_type -> systemd.UnitStatus
-	31, // 55: admin.AdminService.GetStats:output_type -> stats.StatsResponse
-	12, // 56: admin.AdminService.QueryList:output_type -> admin.QueryListResponse
-	13, // 57: admin.AdminService.Watch:output_type -> admin.WatchItem
-	32, // 58: admin.AdminService.ListGenerations:output_type -> update.ListGenerationsResponse
-	33, // 59: admin.AdminService.SetGeneration:output_type -> update.SetGenerationResponse
-	34, // 60: admin.AdminService.Discover:output_type -> update.RegistryDiscoverResponse
-	35, // 61: admin.AdminService.Changelog:output_type -> update.RegistryChangelogResponse
-	36, // 62: admin.AdminService.Pull:output_type -> update.RegistryPullResponse
-	37, // 63: admin.AdminService.ImportBundle:output_type -> update.LocalImportResponse
-	22, // 64: admin.AdminService.DiscardCandidate:output_type -> update.Empty
-	37, // 65: admin.AdminService.CandidateStatus:output_type -> update.LocalImportResponse
-	38, // 66: admin.AdminService.InstallCandidate:output_type -> update.ImageInstallResponse
-	38, // 67: admin.AdminService.ImageInstall:output_type -> update.ImageInstallResponse
-	39, // 68: admin.AdminService.NotifyUser:output_type -> notify.Status
-	40, // 69: admin.AdminService.Ctap:output_type -> ctap.CtapResponse
-	41, // 70: admin.AdminService.Sysinfo:output_type -> stats.SysinfoResponse
-	40, // [40:71] is the sub-list for method output_type
-	9,  // [9:40] is the sub-list for method input_type
+	3,  // 11: admin.AdminService.StartApplicationWithActivation:input_type -> admin.ApplicationRequest
+	5,  // 12: admin.AdminService.StartVM:input_type -> admin.StartVMRequest
+	6,  // 13: admin.AdminService.StartService:input_type -> admin.ServiceRequest
+	6,  // 14: admin.AdminService.StopService:input_type -> admin.ServiceRequest
+	3,  // 15: admin.AdminService.PauseApplication:input_type -> admin.ApplicationRequest
+	3,  // 16: admin.AdminService.ResumeApplication:input_type -> admin.ApplicationRequest
+	3,  // 17: admin.AdminService.StopApplication:input_type -> admin.ApplicationRequest
+	14, // 18: admin.AdminService.SetLocale:input_type -> admin.LocaleRequest
+	15, // 19: admin.AdminService.SetTimezone:input_type -> admin.TimezoneRequest
+	10, // 20: admin.AdminService.Poweroff:input_type -> admin.Empty
+	10, // 21: admin.AdminService.Reboot:input_type -> admin.Empty
+	10, // 22: admin.AdminService.Suspend:input_type -> admin.Empty
+	10, // 23: admin.AdminService.Wakeup:input_type -> admin.Empty
+	9,  // 24: admin.AdminService.GetUnitStatus:input_type -> admin.UnitStatusRequest
+	4,  // 25: admin.AdminService.GetStats:input_type -> admin.StatsRequest
+	10, // 26: admin.AdminService.QueryList:input_type -> admin.Empty
+	10, // 27: admin.AdminService.Watch:input_type -> admin.Empty
+	22, // 28: admin.AdminService.ListGenerations:input_type -> update.Empty
+	23, // 29: admin.AdminService.SetGeneration:input_type -> update.SetGenerationRequest
+	24, // 30: admin.AdminService.Discover:input_type -> update.RegistryDiscoverRequest
+	25, // 31: admin.AdminService.Changelog:input_type -> update.RegistryChangelogRequest
+	26, // 32: admin.AdminService.Pull:input_type -> update.RegistryPullRequest
+	27, // 33: admin.AdminService.ImportBundle:input_type -> update.LocalImportRequest
+	28, // 34: admin.AdminService.DiscardCandidate:input_type -> update.LocalCandidateRequest
+	28, // 35: admin.AdminService.CandidateStatus:input_type -> update.LocalCandidateRequest
+	28, // 36: admin.AdminService.InstallCandidate:input_type -> update.LocalCandidateRequest
+	29, // 37: admin.AdminService.ImageInstall:input_type -> update.ImageInstallRequest
+	16, // 38: admin.AdminService.NotifyUser:input_type -> admin.UserNotificationRequest
+	30, // 39: admin.AdminService.Ctap:input_type -> ctap.CtapRequest
+	10, // 40: admin.AdminService.Sysinfo:input_type -> admin.Empty
+	2,  // 41: admin.AdminService.RegisterService:output_type -> admin.RegistryResponse
+	7,  // 42: admin.AdminService.StartApplication:output_type -> admin.StartResponse
+	7,  // 43: admin.AdminService.StartApplicationWithActivation:output_type -> admin.StartResponse
+	7,  // 44: admin.AdminService.StartVM:output_type -> admin.StartResponse
+	7,  // 45: admin.AdminService.StartService:output_type -> admin.StartResponse
+	8,  // 46: admin.AdminService.StopService:output_type -> admin.ApplicationResponse
+	8,  // 47: admin.AdminService.PauseApplication:output_type -> admin.ApplicationResponse
+	8,  // 48: admin.AdminService.ResumeApplication:output_type -> admin.ApplicationResponse
+	8,  // 49: admin.AdminService.StopApplication:output_type -> admin.ApplicationResponse
+	10, // 50: admin.AdminService.SetLocale:output_type -> admin.Empty
+	10, // 51: admin.AdminService.SetTimezone:output_type -> admin.Empty
+	10, // 52: admin.AdminService.Poweroff:output_type -> admin.Empty
+	10, // 53: admin.AdminService.Reboot:output_type -> admin.Empty
+	10, // 54: admin.AdminService.Suspend:output_type -> admin.Empty
+	10, // 55: admin.AdminService.Wakeup:output_type -> admin.Empty
+	19, // 56: admin.AdminService.GetUnitStatus:output_type -> systemd.UnitStatus
+	31, // 57: admin.AdminService.GetStats:output_type -> stats.StatsResponse
+	12, // 58: admin.AdminService.QueryList:output_type -> admin.QueryListResponse
+	13, // 59: admin.AdminService.Watch:output_type -> admin.WatchItem
+	32, // 60: admin.AdminService.ListGenerations:output_type -> update.ListGenerationsResponse
+	33, // 61: admin.AdminService.SetGeneration:output_type -> update.SetGenerationResponse
+	34, // 62: admin.AdminService.Discover:output_type -> update.RegistryDiscoverResponse
+	35, // 63: admin.AdminService.Changelog:output_type -> update.RegistryChangelogResponse
+	36, // 64: admin.AdminService.Pull:output_type -> update.RegistryPullResponse
+	37, // 65: admin.AdminService.ImportBundle:output_type -> update.LocalImportResponse
+	22, // 66: admin.AdminService.DiscardCandidate:output_type -> update.Empty
+	37, // 67: admin.AdminService.CandidateStatus:output_type -> update.LocalImportResponse
+	38, // 68: admin.AdminService.InstallCandidate:output_type -> update.ImageInstallResponse
+	38, // 69: admin.AdminService.ImageInstall:output_type -> update.ImageInstallResponse
+	39, // 70: admin.AdminService.NotifyUser:output_type -> notify.Status
+	40, // 71: admin.AdminService.Ctap:output_type -> ctap.CtapResponse
+	41, // 72: admin.AdminService.Sysinfo:output_type -> stats.SysinfoResponse
+	41, // [41:73] is the sub-list for method output_type
+	9,  // [9:41] is the sub-list for method input_type
 	9,  // [9:9] is the sub-list for extension type_name
 	9,  // [9:9] is the sub-list for extension extendee
 	0,  // [0:9] is the sub-list for field type_name

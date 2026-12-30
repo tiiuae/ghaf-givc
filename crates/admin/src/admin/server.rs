@@ -644,6 +644,37 @@ impl pb::admin_service_server::AdminService for AdminService {
         .await
     }
 
+    async fn start_application_with_activation(
+        &self,
+        request: tonic::Request<ApplicationRequest>,
+    ) -> std::result::Result<tonic::Response<StartResponse>, tonic::Status> {
+        escalate(request, async move |req: ApplicationRequest| {
+            if req.vm_name.as_deref() != Some("chrome-vm")
+                || !matches!(req.app_name.as_str(), "xdg-url" | "google-chrome")
+            {
+                return Err(tonic::Status::permission_denied(
+                    "Activation is not permitted for this application",
+                )
+                .into());
+            }
+
+            let app_name = self.inner.start_app(req).await?;
+
+            if let Err(err) = self
+                .inner
+                .start_unit_on_vm("ghaf-chrome-activate.service", "gui-vm")
+                .await
+            {
+                tracing::warn!("Chrome window activation failed: {err}");
+            }
+
+            Ok(StartResponse {
+                registry_id: app_name,
+            })
+        })
+        .await
+    }
+
     async fn start_vm(
         &self,
         request: tonic::Request<StartVmRequest>,

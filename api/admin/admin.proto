@@ -119,6 +119,7 @@ service AdminService {
 
     // Start a remote application
     rpc StartApplication(ApplicationRequest) returns (StartResponse) {}
+    rpc StartApplicationWithActivation(ApplicationRequest) returns (StartResponse) {}
     // Start a VM
     rpc StartVM(StartVMRequest) returns (StartResponse) {}
     // Start a remote service
